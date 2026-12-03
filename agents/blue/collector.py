@@ -1,17 +1,17 @@
 """
-Blue Agent - Telemetry Collector
+Cyber-TWIN Blue Agent - Telemetry Collector
 
-Receives security telemetry from the Digital Twin and converts
-incoming events into a standard format for the detection engine.
+Validates and normalizes incoming security telemetry
+using structured SecurityEvent models.
 """
 
 from datetime import datetime, timezone
 from typing import Any, Dict
-from uuid import uuid4
+
+from agents.blue.models import SecurityEvent
 
 
 class TelemetryCollector:
-    """Collects and normalizes telemetry for the Blue Agent."""
 
     SUPPORTED_EVENT_TYPES = {
         "authentication",
@@ -20,72 +20,80 @@ class TelemetryCollector:
         "process",
     }
 
-    def collect(self, raw_event: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Validate and normalize a raw telemetry event.
-
-        Args:
-            raw_event: Event received from the Digital Twin.
-
-        Returns:
-            A normalized security event.
-
-        Raises:
-            ValueError: If the event is invalid.
-        """
+    def normalize(self, raw_event: Dict[str, Any]) -> SecurityEvent:
+        """Validate telemetry and create a structured event."""
 
         if not isinstance(raw_event, dict):
-            raise ValueError("Telemetry event must be a dictionary.")
+            raise ValueError("Telemetry must be a dictionary.")
 
         event_type = raw_event.get("event_type")
 
-        if not event_type:
-            raise ValueError("Telemetry event is missing 'event_type'.")
+        if not isinstance(event_type, str):
+            raise ValueError("Missing or invalid event_type.")
+
+        event_type = event_type.strip().lower()
 
         if event_type not in self.SUPPORTED_EVENT_TYPES:
             raise ValueError(
                 f"Unsupported event type: {event_type}"
             )
 
-        normalized_event = {
-            "event_id": raw_event.get(
-                "event_id",
-                str(uuid4())
-            ),
-            "timestamp": raw_event.get(
-                "timestamp",
-                datetime.now(timezone.utc).isoformat()
-            ),
-            "event_type": event_type,
-            "source_ip": raw_event.get("source_ip", "unknown"),
-            "target": raw_event.get("target", "unknown"),
-            "action": raw_event.get("action", "unknown"),
-            "status": raw_event.get("status", "unknown"),
-            "metadata": raw_event.get("metadata", {}),
-        }
+        metadata = raw_event.get("metadata", {})
 
-        return normalized_event
+        if not isinstance(metadata, dict):
+            raise ValueError("Metadata must be a dictionary.")
 
+        event = SecurityEvent(
+            event_type=event_type,
+            source_ip=raw_event.get("source_ip", "unknown"),
+            target=raw_event.get("target", "unknown"),
+            action=str(
+                raw_event.get("action", "unknown")
+            ).strip().lower(),
+            status=str(
+                raw_event.get("status", "unknown")
+            ).strip().lower(),
+            metadata=metadata.copy(),
+        )
 
-if __name__ == "__main__":
-    collector = TelemetryCollector()
+        if "event_id" in raw_event:
+            event_id = raw_event["event_id"]
 
-    # Simulated telemetry from the Digital Twin.
-    sample_event = {
-        "event_type": "authentication",
-        "source_ip": "192.168.1.50",
-        "target": "admin",
-        "action": "login",
-        "status": "failed",
-        "metadata": {
-            "username": "admin"
-        },
-    }
+            if not isinstance(event_id, str) or not event_id.strip():
+                raise ValueError("Invalid event ID.")
 
-    event = collector.collect(sample_event)
+            event.event_id = event_id
 
-    print("Normalized Blue Agent Event")
-    print("-" * 40)
+        if "timestamp" in raw_event:
+            event.timestamp = self._normalize_timestamp(
+                raw_event["timestamp"]
+            )
 
-    for key, value in event.items():
-        print(f"{key}: {value}")
+        return event
+
+    def collect(self, raw_event: Dict[str, Any]) -> Dict[str, Any]:
+        """Maintain compatibility with the existing pipeline."""
+
+        return self.normalize(raw_event).to_dict()
+
+    @staticmethod
+    def _normalize_timestamp(timestamp: str) -> str:
+        """Validate timestamps and convert them to UTC."""
+
+        if not isinstance(timestamp, str):
+            raise ValueError("Timestamp must be a string.")
+
+        try:
+            parsed = datetime.fromisoformat(
+                timestamp.replace("Z", "+00:00")
+            )
+
+            if parsed.tzinfo is None:
+                raise ValueError("Timestamp must include timezone.")
+
+            return parsed.astimezone(timezone.utc).isoformat()
+
+        except ValueError as exc:
+            raise ValueError(
+                "Invalid timezone-aware ISO timestamp."
+            ) from exc
