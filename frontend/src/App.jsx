@@ -10,6 +10,7 @@ import Projects from "./pages/projects/Projects";
 import ProjectOverview from "./pages/projects/ProjectOverview";
 
 import DigitalTwin from "./pages/twin/DigitalTwin";
+import DigitalTwins from "./pages/twin/DigitalTwins";
 import Simulations from "./pages/simulation/Simulations";
 import SimulationDetails from "./pages/simulation/SimulationDetails";
 import SimulationResults from "./pages/simulation/SimulationResults";
@@ -67,6 +68,16 @@ function App() {
           <Route
             path="/projects/:projectId"
             element={<ProjectOverview />}
+          />
+
+          <Route
+            path="/digital-twins"
+            element={<DigitalTwins />}
+          />
+
+          <Route
+            path="/digital-twin/main"
+            element={<Navigate to="/digital-twins" replace />}
           />
 
           <Route

@@ -114,7 +114,7 @@
         "implemented": ["static topology nodes", "environment selector local state", "sample state and metrics", "local 800ms sync spinner"],
         "missing": ["source upload", "source path input", "build form/progress", "connector selection", "live twin data and events"]
       },
-      "integration_status": "NewApplication uses fetch for ZIP upload, build status, and twin lifecycle; the other pages remain presentation-only.",
+      "integration_status": "NewApplication uses the real upload/build/lifecycle APIs. The Simulations page reads persisted agent runs and assessments and consumes live event WebSockets. Coordinated assessment launch is disabled until adapters and the Twin telemetry provider register.",
       "relationships": {
         "Frontend": {"submits_to": "BackendAPI", "displays": ["BuildJobStatus", "TwinStatus", "SecurityEvents", "SimulationResults"]},
         "BackendAPI": {"authorizes_and_validates": ["SourceArchive", "ConnectorSourceReference"], "orchestrates": ["LocalConnector", "DigitalTwinManager"]},
@@ -128,14 +128,25 @@
       "path_safety": "A local filesystem path is resolved by the local connector; backend paths are never interpreted as user paths."
     },
     "backend_api_mapping": {
-      "implementation_status": "MVP routes and SQLite persistence implemented for ZIP upload and Docker twin lifecycle; auth and other API families remain unimplemented",
-      "implemented_routes": ["POST /api/v1/applications (multipart ZIP upload and asynchronous build)", "GET /api/v1/applications", "GET /api/v1/applications/{id}", "POST /api/v1/applications/{id}/start", "POST /api/v1/applications/{id}/stop", "DELETE /api/v1/applications/{id}", "GET /health"],
+      "implementation_status": "Application upload/lifecycle APIs and correlated agent-run/assessment APIs are implemented with SQLite persistence. Authentication, connectors, snapshots, and Twin telemetry HTTP ingestion remain unimplemented.",
+      "implemented_routes": ["POST /api/v1/applications (multipart ZIP upload and asynchronous build)", "GET /api/v1/applications", "GET /api/v1/applications/{id}", "POST /api/v1/applications/{id}/start", "POST /api/v1/applications/{id}/stop", "DELETE /api/v1/applications/{id}", "GET /health", "GET /api/v1/agents", "POST/GET /api/v1/agent-runs", "GET /api/v1/agent-runs/{run_id}", "GET /api/v1/agent-runs/{run_id}/events", "GET /api/v1/events", "POST/GET /api/v1/assessments", "GET /api/v1/assessments/{assessment_id}", "GET /api/v1/assessments/{assessment_id}/events", "WS /ws/agent-runs/{run_id}", "WS /ws/assessments/{assessment_id}"],
       "specified_but_unimplemented_routes": ["/api/v1/twins/*", "/api/v1/connectors/*", "/api/v1/snapshots/*", "/ws/simulations/{id}", "/api/v1/health"],
       "connector_calls": ["POST /api/v1/connectors/register", "POST /api/v1/connectors/{connector_id}/heartbeat"],
       "connector_route_status": "no matching backend routes currently exist",
-      "required_flow_apis": ["build cancellation and retry", "health checks beyond container running state", "asset/service discovery", "event/status streaming", "authentication and project authorization"],
+      "required_flow_apis": ["build cancellation and retry", "health checks beyond container running state", "authentication and project authorization", "separate Twin telemetry transport if Blue cannot consume the in-process provider"],
       "required_controls": ["ZIP size and extracted size limits", "zip traversal and symlink rejection", "target on internal-only network", "loopback-only proxy port binding", "runtime resource limits", "local-only API binding", "non-root app user is currently an image/Dockerfile requirement and is not enforced by the manager"],
       "build_trust_boundary": "Dockerfile build commands execute with access to the host Docker daemon; this local MVP is for trusted source only and is not an untrusted-code builder."
+    },
+    "agent_orchestration": {
+      "status": "Shared LangGraph coordinator, assessment/run/event persistence, target resolver, HTTP/WebSocket APIs, frontend entry point, and Blue adapter are implemented; Red/Purple adapters and concrete Twin telemetry provider are not registered yet.",
+      "workflow": ["Start assessment-scoped Twin telemetry", "Run Red and Blue concurrently", "Close telemetry session", "Run Purple only when both Red and Blue completed", "Persist completed/partial/failed assessment"],
+      "adapter_signature": "async run(target: DigitalTwinTarget, config: dict, emit_event, context: AgentRunContext) -> dict",
+      "result_schema": "AgentRunResult v1: schema_version, summary, findings, metrics, and agent-specific data; run status remains separate. Blue data keys: alerts, incidents, risk_assessment, simulated_responses.",
+      "telemetry_contract": "TwinTelemetryEvent v1 is assessment/application/Twin scoped with telemetry_event_id, occurred_at UTC, event_type, source, optional resource, and attributes. TelemetrySession.events() is a single-consumer async iterator; close() ends the stream after Red completes.",
+      "registration_modules": ["backend.agent_adapters.red:register()", "backend.agent_adapters.blue:register()", "backend.agent_adapters.purple:register()", "backend.agent_adapters.twin_telemetry:register()"],
+      "target_fields": {"base_url": "Host loopback reverse-proxy URL", "service_url": "Docker DNS URL for workers attached to network_name", "network_name": "Per-application internal network"},
+      "runtime_gap": "Agent adapters currently execute in the backend process, which cannot resolve Docker-only service URLs. Worker/container dispatch or a safe host-proxy-compatible agent adapter is required. Red's executor accepts demo DNS on port 3000 but not the host proxy's dynamic port/path.",
+      "contracts": "docs/agent-integration-contract.md defines target, runner, telemetry, assessment, and event contracts."
     },
     "current_digital_twin_implementation": {
       "zip_upload_flow": {
@@ -169,7 +180,7 @@
       "project_prerequisites": {
         "host_software": ["Python 3.10+ and pip", "Node.js 20.19+ or 22.12+ and npm (Vite 8 requirement)", "Docker Desktop with Linux container engine running; Windows Docker Desktop must be in Linux container mode"],
         "first_build_network_access": "May be needed to pull target base images, nginx:alpine, and application dependencies.",
-        "backend_dependencies": ["FastAPI", "Uvicorn", "Docker SDK for Python", "python-multipart"],
+        "backend_dependencies": ["FastAPI", "Uvicorn", "Docker SDK for Python", "python-multipart", "LangGraph"],
         "frontend_dependencies": ["React", "React DOM", "React Router", "Vite", "Lucide icons"],
         "run_backend": ["python -m pip install -r requirements.txt", "python -m uvicorn backend.main:app --reload"],
         "run_frontend": ["cd frontend", "npm install", "npm run dev"],

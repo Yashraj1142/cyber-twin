@@ -1,827 +1,193 @@
-import {
-    Activity,
-    AlertTriangle,
-    ArrowRight,
-    BarChart3,
-    CheckCircle2,
-    ChevronRight,
-    Clock3,
-    Crosshair,
-    FileText,
-    Filter,
-    Flame,
-    History,
-    Pause,
-    Play,
-    Plus,
-    RotateCcw,
-    Search,
-    Shield,
-    Skull,
-    Target,
-    Terminal,
-    Timer,
-    TrendingUp,
-    X,
-    Zap,
-} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, AlertTriangle, Play, RefreshCw } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
 
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { createAgentRun, createAssessment, getAssessmentEvents, listAgents, listAgentRuns, listApplications, listAssessments, streamAssessment } from "../../services/api";
+import RecordId from "../../components/ui/RecordId";
+import SelectField from "../../components/ui/SelectField";
+import StatusBadge from "../../components/ui/StatusBadge";
 
 function Simulations() {
-    const [showCreate, setShowCreate] = useState(false);
-    const [search, setSearch] = useState("");
+    const [runs, setRuns] = useState([]);
+    const [assessments, setAssessments] = useState([]);
+    const [applications, setApplications] = useState([]);
+    const [availableAgents, setAvailableAgents] = useState([]);
+    const [telemetryAvailable, setTelemetryAvailable] = useState(false);
+    const [agent, setAgent] = useState("red");
+    const [targetProfile, setTargetProfile] = useState("demo");
+    const [applicationId, setApplicationId] = useState("");
+    const [loading, setLoading] = useState(true);
+    const [starting, setStarting] = useState(false);
+    const [error, setError] = useState("");
+    const [activeAssessment, setActiveAssessment] = useState(null);
+    const [assessmentEvents, setAssessmentEvents] = useState([]);
+    const assessmentSocket = useRef(null);
+    const navigate = useNavigate();
+    const selectedApplication = applications.find((item) => item.id === applicationId);
+    const assessmentAgents = ["red", "blue", "purple"].filter((name) => availableAgents.includes(name));
 
-    const simulations = [
-        {
-            id: "SIM-024",
-            name: "Privilege Escalation Assessment",
-            project: "E-Commerce Platform",
-            type: "Attack Path",
-            agent: "Red Agent",
-            status: "Completed",
-            risk: "High",
-            score: 91,
-            duration: "04:28",
-            date: "Today, 09:31",
-        },
-        {
-            id: "SIM-023",
-            name: "Credential Attack Simulation",
-            project: "Banking API",
-            type: "Credential",
-            agent: "Red Agent",
-            status: "Completed",
-            risk: "Medium",
-            score: 84,
-            duration: "07:14",
-            date: "Yesterday, 18:42",
-        },
-        {
-            id: "SIM-022",
-            name: "API Abuse Scenario",
-            project: "E-Commerce Platform",
-            type: "Application",
-            agent: "Purple Agent",
-            status: "Completed",
-            risk: "Medium",
-            score: 81,
-            duration: "05:51",
-            date: "Oct 05, 14:17",
-        },
-        {
-            id: "SIM-021",
-            name: "Lateral Movement Test",
-            project: "Healthcare Core",
-            type: "Network",
-            agent: "Red Agent",
-            status: "Stopped",
-            risk: "Critical",
-            score: 63,
-            duration: "02:11",
-            date: "Oct 04, 11:28",
-        },
-        {
-            id: "SIM-020",
-            name: "Data Exfiltration Exercise",
-            project: "Banking API",
-            type: "Exfiltration",
-            agent: "Purple Agent",
-            status: "Completed",
-            risk: "High",
-            score: 76,
-            duration: "09:32",
-            date: "Oct 03, 16:04",
-        },
-    ];
+    const refresh = useCallback(async () => {
+        const [runRecords, appRecords, registry, assessmentRecords] = await Promise.all([
+            listAgentRuns({ limit: 200 }), listApplications(), listAgents(), listAssessments({ limit: 100 }),
+        ]);
+        setRuns(runRecords);
+        const readyApps = appRecords.filter((item) => item.status === "running" && item.build_status === "ready");
+        setApplications(readyApps);
+        setAvailableAgents(registry.available || []);
+        setTelemetryAvailable(Boolean(registry.telemetry_available));
+        setAssessments(assessmentRecords);
+        setApplicationId((current) => readyApps.some((item) => item.id === current) ? current : readyApps[0]?.id || "");
+    }, []);
 
-    const filteredSimulations = simulations.filter((simulation) =>
-        `${simulation.id} ${simulation.name} ${simulation.project}`
-            .toLowerCase()
-            .includes(search.toLowerCase())
-    );
+    useEffect(() => {
+        let mounted = true;
+        refresh().catch((requestError) => mounted && setError(requestError.message))
+            .finally(() => mounted && setLoading(false));
+        const timer = window.setInterval(() => refresh().catch((requestError) => setError(requestError.message)), 5000);
+        return () => { mounted = false; window.clearInterval(timer); assessmentSocket.current?.close(); };
+    }, [refresh]);
 
-    return (
-        <div className="page-wrapper simulation-page animate-fade">
+    async function launchRun(event) {
+        event.preventDefault();
+        setError("");
+        setStarting(true);
+        try {
+            const run = await createAgentRun({ applicationId, agent, targetProfile: agent === "red" ? targetProfile : "application" });
+            await refresh();
+            navigate(`/simulations/${run.id}`);
+        } catch (requestError) {
+            setError(requestError.message);
+        } finally {
+            setStarting(false);
+        }
+    }
 
-            {/* HEADER */}
+    async function launchAssessment(event) {
+        event.preventDefault();
+        setError("");
+        setStarting(true);
+        assessmentSocket.current?.close();
+        setAssessmentEvents([]);
+        try {
+            const assessment = await createAssessment({ applicationId, targetProfile, agents: assessmentAgents });
+            setActiveAssessment(assessment);
+            assessmentSocket.current = streamAssessment(assessment.id, {
+                onEvent: (message) => {
+                    if (message.event_type === "assessment.completed") {
+                        setActiveAssessment(message.assessment);
+                        return;
+                    }
+                    if (message.event_type === "run.started") {
+                        setActiveAssessment((current) => current && { ...current, status: "running" });
+                    }
+                    setAssessmentEvents((current) => current.some((item) => item.event_id === message.event_id)
+                        ? current : [...current, message]);
+                },
+                onError: (streamError) => setError(streamError.message),
+                onClose: () => setStarting(false),
+            });
+            await refresh();
+        } catch (requestError) {
+            setError(requestError.message);
+            setStarting(false);
+        }
+    }
 
-            <div className="simulation-header">
-
-                <div>
-                    <div className="page-eyebrow">
-                        SECURITY OPERATIONS / SIMULATIONS
-                    </div>
-
-                    <h1>Simulation Center</h1>
-
-                    <p>
-                        Design, execute and analyze controlled security
-                        scenarios inside your Digital Twin.
-                    </p>
-                </div>
-
-                <button
-                    className="primary-button"
-                    onClick={() => setShowCreate(true)}
-                >
-                    <Plus size={14} />
-                    New Simulation
-                </button>
-
-            </div>
-
-            {/* KPI */}
-
-            <div className="simulation-kpi-grid">
-
-                <div className="simulation-kpi">
-                    <div className="simulation-kpi-icon cyan">
-                        <Activity size={17} />
-                    </div>
-
-                    <div>
-                        <span>SIMULATIONS</span>
-                        <strong>24</strong>
-                        <small>+6 this week</small>
-                    </div>
-                </div>
-
-                <div className="simulation-kpi">
-                    <div className="simulation-kpi-icon green">
-                        <CheckCircle2 size={17} />
-                    </div>
-
-                    <div>
-                        <span>SUCCESSFUL</span>
-                        <strong>21</strong>
-                        <small>87.5% completion</small>
-                    </div>
-                </div>
-
-                <div className="simulation-kpi">
-                    <div className="simulation-kpi-icon red">
-                        <AlertTriangle size={17} />
-                    </div>
-
-                    <div>
-                        <span>FINDINGS</span>
-                        <strong>37</strong>
-                        <small>8 high priority</small>
-                    </div>
-                </div>
-
-                <div className="simulation-kpi">
-                    <div className="simulation-kpi-icon purple">
-                        <TrendingUp size={17} />
-                    </div>
-
-                    <div>
-                        <span>AVG. SCORE</span>
-                        <strong>83</strong>
-                        <small>+11 this month</small>
-                    </div>
-                </div>
-
-            </div>
-
-            {/* ACTIVE SIMULATION */}
-
-            <section className="panel active-simulation-panel">
-
-                <div className="section-header">
-
-                    <div>
-                        <div className="section-eyebrow">
-                            LIVE EXECUTION
-                        </div>
-
-                        <h2>
-                            Current Simulation
-                        </h2>
-                    </div>
-
-                    <span className="simulation-live-badge">
-                        <span />
-                        IDLE
-                    </span>
-
-                </div>
-
-                <div className="simulation-idle-state">
-
-                    <div className="simulation-idle-icon">
-                        <Crosshair size={25} />
-                    </div>
-
-                    <div>
-                        <strong>
-                            No simulation currently running
-                        </strong>
-
-                        <span>
-                            Launch a controlled attack scenario against
-                            a Digital Twin environment.
-                        </span>
-                    </div>
-
-                    <button
-                        className="secondary-button"
-                        onClick={() => setShowCreate(true)}
-                    >
-                        <Play size={13} />
-                        Launch Simulation
-                    </button>
-
-                </div>
-
-            </section>
-
-            {/* TOOLBAR */}
-
-            <div className="simulation-toolbar">
-
-                <div className="simulation-search">
-
-                    <Search size={14} />
-
-                    <input
-                        type="text"
-                        placeholder="Search simulations..."
-                        value={search}
-                        onChange={(event) =>
-                            setSearch(event.target.value)
+    async function openAssessment(assessment) {
+        setError("");
+        assessmentSocket.current?.close();
+        try {
+            const history = await getAssessmentEvents(assessment.id);
+            setActiveAssessment(assessment);
+            setAssessmentEvents(history.events);
+            if (["queued", "running"].includes(assessment.status)) {
+                assessmentSocket.current = streamAssessment(assessment.id, {
+                    onEvent: (message) => {
+                        if (message.event_type === "assessment.completed") {
+                            setActiveAssessment(message.assessment);
+                            return;
                         }
-                    />
-
-                </div>
-
-                <button className="simulation-filter">
-                    <Filter size={13} />
-                    All types
-                    <ChevronRight size={11} />
-                </button>
-
-                <button className="simulation-filter">
-                    <History size={13} />
-                    All status
-                    <ChevronRight size={11} />
-                </button>
-
-            </div>
-
-            {/* HISTORY */}
-
-            <section className="panel simulation-history-panel">
-
-                <div className="section-header">
-
-                    <div>
-                        <div className="section-eyebrow">
-                            EXECUTION HISTORY
-                        </div>
-
-                        <h2>
-                            Recent Simulations
-                        </h2>
-                    </div>
-
-                    <button className="icon-text-button">
-                        Export history
-                        <FileText size={13} />
-                    </button>
-
-                </div>
-
-                <div className="simulation-table">
-
-                    <div className="simulation-table-head">
-                        <span>ID / NAME</span>
-                        <span>PROJECT</span>
-                        <span>TYPE</span>
-                        <span>AGENT</span>
-                        <span>STATUS</span>
-                        <span>SCORE</span>
-                        <span>DATE</span>
-                        <span />
-                    </div>
-
-                    {filteredSimulations.map((simulation) => (
-
-                        <div
-                            className="simulation-table-row"
-                            key={simulation.id}
-                        >
-
-                            <div className="simulation-name-cell">
-
-                                <div className="simulation-row-icon">
-                                    <Zap size={13} />
-                                </div>
-
-                                <div>
-                                    <strong>
-                                        {simulation.name}
-                                    </strong>
-
-                                    <span>
-                                        {simulation.id}
-                                    </span>
-                                </div>
-
-                            </div>
-
-                            <span className="table-project">
-                                {simulation.project}
-                            </span>
-
-                            <span className="simulation-type">
-                                {simulation.type}
-                            </span>
-
-                            <span className="simulation-agent">
-                                <span
-                                    className={
-                                        simulation.agent === "Red Agent"
-                                            ? "agent-red-dot"
-                                            : "agent-purple-dot"
-                                    }
-                                />
-                                {simulation.agent}
-                            </span>
-
-                            <span
-                                className={`simulation-status ${simulation.status.toLowerCase()}`}
-                            >
-                                {simulation.status}
-                            </span>
-
-                            <strong className="simulation-score">
-                                {simulation.score}
-                            </strong>
-
-                            <span className="simulation-date">
-                                {simulation.date}
-                            </span>
-
-                            <Link
-                                to={`/simulations/${simulation.id}`}
-                                className="simulation-open"
-                            >
-                                <ChevronRight size={14} />
-                            </Link>
-
-                        </div>
-
-                    ))}
-
-                </div>
-
-            </section>
-
-            {/* QUICK SCENARIOS */}
-
-            <section className="quick-scenarios">
-
-                <div className="section-header">
-
-                    <div>
-                        <div className="section-eyebrow">
-                            QUICK LAUNCH
-                        </div>
-
-                        <h2>
-                            Security Scenarios
-                        </h2>
-                    </div>
-
-                </div>
-
-                <div className="scenario-grid">
-
-                    <button
-                        className="scenario-card red"
-                        onClick={() => setShowCreate(true)}
-                    >
-
-                        <div className="scenario-icon">
-                            <Skull size={19} />
-                        </div>
-
-                        <div>
-                            <strong>
-                                Privilege Escalation
-                            </strong>
-
-                            <span>
-                                Test identity and privilege boundaries.
-                            </span>
-                        </div>
-
-                        <ArrowRight size={14} />
-
-                    </button>
-
-                    <button
-                        className="scenario-card orange"
-                        onClick={() => setShowCreate(true)}
-                    >
-
-                        <div className="scenario-icon">
-                            <Flame size={19} />
-                        </div>
-
-                        <div>
-                            <strong>
-                                Credential Attack
-                            </strong>
-
-                            <span>
-                                Evaluate authentication resilience.
-                            </span>
-                        </div>
-
-                        <ArrowRight size={14} />
-
-                    </button>
-
-                    <button
-                        className="scenario-card purple"
-                        onClick={() => setShowCreate(true)}
-                    >
-
-                        <div className="scenario-icon">
-                            <Target size={19} />
-                        </div>
-
-                        <div>
-                            <strong>
-                                Data Exfiltration
-                            </strong>
-
-                            <span>
-                                Test data protection and detection.
-                            </span>
-                        </div>
-
-                        <ArrowRight size={14} />
-
-                    </button>
-
-                    <button
-                        className="scenario-card blue"
-                        onClick={() => setShowCreate(true)}
-                    >
-
-                        <div className="scenario-icon">
-                            <NetworkIcon />
-                        </div>
-
-                        <div>
-                            <strong>
-                                Lateral Movement
-                            </strong>
-
-                            <span>
-                                Validate network segmentation.
-                            </span>
-                        </div>
-
-                        <ArrowRight size={14} />
-
-                    </button>
-
-                </div>
-
-            </section>
-
-            {/* CREATE MODAL */}
-
-            {showCreate && (
-                <CreateSimulationModal
-                    onClose={() => setShowCreate(false)}
-                />
-            )}
-
-        </div>
-    );
-}
-
-
-/* =========================================================
-   CREATE SIMULATION MODAL
-========================================================= */
-
-function CreateSimulationModal({ onClose }) {
-    const [scenario, setScenario] = useState(
-        "Privilege Escalation"
-    );
-
-    const [intensity, setIntensity] = useState("Controlled");
-
-    const [agent, setAgent] = useState("Red Agent");
-
-    const [target, setTarget] = useState(
-        "E-Commerce Platform"
-    );
+                        if (message.event_type === "run.started") {
+                            setActiveAssessment((current) => current && { ...current, status: "running" });
+                        }
+                        setAssessmentEvents((current) => current.some((item) => item.event_id === message.event_id)
+                            ? current : [...current, message]);
+                    },
+                    onError: (streamError) => setError(streamError.message),
+                });
+            }
+        } catch (requestError) {
+            setError(requestError.message);
+        }
+    }
 
     return (
-        <div className="modal-backdrop">
-
-            <div className="simulation-modal">
-
-                <div className="simulation-modal-header">
-
-                    <div>
-
-                        <div className="section-eyebrow">
-                            SIMULATION CONFIGURATION
-                        </div>
-
-                        <h2>
-                            Create Simulation
-                        </h2>
-
-                    </div>
-
-                    <button
-                        className="modal-close"
-                        onClick={onClose}
-                    >
-                        <X size={17} />
-                    </button>
-
-                </div>
-
-                <div className="simulation-modal-body">
-
-                    {/* TARGET */}
-
-                    <div className="simulation-form-section">
-
-                        <label>
-                            TARGET ENVIRONMENT
-                        </label>
-
-                        <div className="target-selector">
-
-                            <div className="target-icon">
-                                <Shield size={17} />
-                            </div>
-
-                            <div>
-                                <strong>
-                                    {target}
-                                </strong>
-
-                                <span>
-                                    PROD-TWIN-001 · Production
-                                </span>
-                            </div>
-
-                            <ChevronRight size={14} />
-
-                        </div>
-
-                    </div>
-
-                    {/* SCENARIO */}
-
-                    <div className="simulation-form-section">
-
-                        <label>
-                            ATTACK SCENARIO
-                        </label>
-
-                        <div className="scenario-select-grid">
-
-                            {[
-                                "Privilege Escalation",
-                                "Credential Attack",
-                                "Data Exfiltration",
-                                "Lateral Movement",
-                            ].map((item) => (
-
-                                <button
-                                    key={item}
-                                    className={
-                                        scenario === item
-                                            ? "scenario-select active"
-                                            : "scenario-select"
-                                    }
-                                    onClick={() =>
-                                        setScenario(item)
-                                    }
-                                >
-
-                                    <Crosshair size={13} />
-
-                                    {item}
-
-                                </button>
-
-                            ))}
-
-                        </div>
-
-                    </div>
-
-                    {/* AGENT */}
-
-                    <div className="simulation-form-section">
-
-                        <label>
-                            EXECUTION AGENT
-                        </label>
-
-                        <div className="agent-select-grid">
-
-                            <button
-                                className={
-                                    agent === "Red Agent"
-                                        ? "agent-select active red"
-                                        : "agent-select red"
-                                }
-                                onClick={() =>
-                                    setAgent("Red Agent")
-                                }
-                            >
-
-                                <div className="agent-select-icon">
-                                    <Skull size={15} />
-                                </div>
-
-                                <div>
-                                    <strong>
-                                        Red Agent
-                                    </strong>
-
-                                    <span>
-                                        Offensive simulation
-                                    </span>
-                                </div>
-
-                            </button>
-
-                            <button
-                                className={
-                                    agent === "Purple Agent"
-                                        ? "agent-select active purple"
-                                        : "agent-select purple"
-                                }
-                                onClick={() =>
-                                    setAgent("Purple Agent")
-                                }
-                            >
-
-                                <div className="agent-select-icon">
-                                    <Target size={15} />
-                                </div>
-
-                                <div>
-                                    <strong>
-                                        Purple Agent
-                                    </strong>
-
-                                    <span>
-                                        Attack + detection analysis
-                                    </span>
-                                </div>
-
-                            </button>
-
-                        </div>
-
-                    </div>
-
-                    {/* INTENSITY */}
-
-                    <div className="simulation-form-section">
-
-                        <label>
-                            SIMULATION INTENSITY
-                        </label>
-
-                        <div className="intensity-options">
-
-                            {[
-                                ["Controlled", "Low impact"],
-                                ["Standard", "Normal execution"],
-                                ["Aggressive", "Maximum coverage"],
-                            ].map(([name, description]) => (
-
-                                <button
-                                    key={name}
-                                    className={
-                                        intensity === name
-                                            ? "intensity-option active"
-                                            : "intensity-option"
-                                    }
-                                    onClick={() =>
-                                        setIntensity(name)
-                                    }
-                                >
-
-                                    <div>
-
-                                        <span
-                                            className={
-                                                intensity === name
-                                                    ? "radio active"
-                                                    : "radio"
-                                            }
-                                        />
-
-                                        <strong>
-                                            {name}
-                                        </strong>
-
-                                    </div>
-
-                                    <small>
-                                        {description}
-                                    </small>
-
-                                </button>
-
-                            ))}
-
-                        </div>
-
-                    </div>
-
-                    {/* WARNING */}
-
-                    <div className="simulation-warning">
-
-                        <AlertTriangle size={15} />
-
-                        <div>
-
-                            <strong>
-                                Controlled environment only
-                            </strong>
-
-                            <span>
-                                This simulation will execute only against
-                                the selected Digital Twin and will not
-                                interact with the production environment.
-                            </span>
-
-                        </div>
-
-                    </div>
-
-                </div>
-
-                <div className="simulation-modal-footer">
-
-                    <button
-                        className="secondary-button"
-                        onClick={onClose}
-                    >
-                        Cancel
-                    </button>
-
-                    <button className="primary-button">
-
-                        <Play size={13} />
-
-                        Launch Simulation
-
-                    </button>
-
-                </div>
-
-            </div>
-
-        </div>
-    );
-}
-
-
-/* =========================================================
-   NETWORK ICON
-========================================================= */
-
-function NetworkIcon() {
-    return (
-        <svg
-            width="19"
-            height="19"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-        >
-            <circle cx="12" cy="5" r="2.5" />
-            <circle cx="5" cy="18" r="2.5" />
-            <circle cx="19" cy="18" r="2.5" />
-            <path d="M10.5 7 6.5 16" />
-            <path d="M13.5 7 17.5 16" />
-            <path d="M7.5 18h9" />
-        </svg>
+        <main className="page-wrapper">
+            <section className="page-header">
+                <div><div className="page-eyebrow">RUN MANAGEMENT</div><h1>Agent runs</h1><p>Persisted runs launched against uploaded Docker Twins.</p></div>
+                <Link to="/applications/new" className="secondary-button">Upload application</Link>
+            </section>
+
+            <form className="panel" onSubmit={launchRun} style={{ padding: 24, marginBottom: 18 }}>
+                <div className="section-header"><div><span className="section-eyebrow">NEW RUN</span><h2>Select Twin and registered agent</h2></div><Play size={16} /></div>
+                <SelectField id="run-application" label="Running application" value={applicationId} onChange={(event) => setApplicationId(event.target.value)} required>
+                    <option value="">Select a running Twin</option>
+                    {applications.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </SelectField>
+                {selectedApplication && <RecordId label="Application" value={selectedApplication.id} />}
+                <SelectField id="run-agent" label="Agent" value={agent} onChange={(event) => {
+                    const selectedAgent = event.target.value;
+                    setAgent(selectedAgent);
+                    setTargetProfile(selectedAgent === "red" ? "demo" : "application");
+                }}>
+                    {["red", "blue", "purple"].map((name) => <option key={name} value={name} disabled={!availableAgents.includes(name) || name !== "red"}>{name.toUpperCase()}{!availableAgents.includes(name) ? " · not registered" : name !== "red" ? " · assessment only" : ""}</option>)}
+                </SelectField>
+                <SelectField id="single-run-target-profile" label="Target profile" value={agent === "red" ? targetProfile : "application"} onChange={(event) => setTargetProfile(event.target.value)}>
+                    {agent === "red" ? <>
+                        <option value="demo" disabled={!selectedApplication?.demo_url}>Demo login service</option>
+                        <option value="application" disabled>Uploaded app · Red adapter support pending</option>
+                    </> : <option value="application">Uploaded application</option>}
+                </SelectField>
+                {!loading && !applications.length && <p>No running Docker Twins found.</p>}
+                {!loading && !availableAgents.length && <p>Agent adapters are not registered in this develop checkout yet. Runs will become launchable when their branches are integrated.</p>}
+                {agent !== "red" && <p>This agent requires a coordinated assessment and cannot run alone.</p>}
+                {error && <p role="alert" className="onboarding-error"><AlertTriangle size={14} /> {error}</p>}
+                <button className="primary-button" disabled={agent !== "red" || !applicationId || (targetProfile === "demo" && !selectedApplication?.demo_url) || !availableAgents.includes(agent) || starting}>
+                    <Play size={14} /> {starting ? "Starting…" : "Start run"}
+                </button>
+            </form>
+
+            <form className="panel" onSubmit={launchAssessment} style={{ padding: 24, marginBottom: 18 }}>
+                <div className="section-header"><div><span className="section-eyebrow">COORDINATED WORKFLOW</span><h2>Start a coordinated assessment</h2></div><Activity size={16} /></div>
+                <p>Red exercises the selected Twin while Blue observes Twin telemetry. Purple is included when its adapter is registered.</p>
+                <p>Selected agents: {assessmentAgents.length ? assessmentAgents.map((name) => name.toUpperCase()).join(" + ") : "none registered"}</p>
+                <SelectField id="assessment-target-profile" label="Target profile" value={targetProfile} onChange={(event) => setTargetProfile(event.target.value)}>
+                    <option value="demo" disabled={!selectedApplication?.demo_url}>Demo service (login page)</option>
+                    <option value="application" disabled>Uploaded app · Red adapter support pending</option>
+                </SelectField>
+                {!loading && (!availableAgents.includes("red") || !availableAgents.includes("blue")) && <p>Red and Blue adapters must be registered before a coordinated assessment can start.</p>}
+                {!loading && availableAgents.includes("blue") && !telemetryAvailable && <p>Twin telemetry provider is not registered yet.</p>}
+                <button className="primary-button" disabled={!applicationId || targetProfile !== "demo" || !selectedApplication?.demo_url || !availableAgents.includes("red") || !availableAgents.includes("blue") || !telemetryAvailable || starting}>
+                    <Play size={14} /> {starting ? "Assessment running…" : "Start coordinated assessment"}
+                </button>
+                {activeAssessment && <div className="integration-meta" style={{ marginTop: 14 }}><RecordId label="Assessment" value={activeAssessment.id} /><StatusBadge status={activeAssessment.status} /></div>}
+                {assessmentEvents.map((item) => <article className="panel" key={item.event_id} style={{ marginTop: 10, padding: 12 }}><div className="integration-meta"><time>{new Date(item.occurred_at).toLocaleTimeString()}</time><StatusBadge status={item.event_type}>{item.agent?.toUpperCase()} · {item.event_type}</StatusBadge></div><p>{item.message}</p></article>)}
+                {error && <p role="alert" className="onboarding-error"><AlertTriangle size={14} /> {error}</p>}
+            </form>
+
+            <section className="panel" style={{ padding: 24 }}>
+                <div className="section-header"><div><span className="section-eyebrow">SQLITE RUN HISTORY</span><h2>Recorded runs</h2></div><button className="icon-text-button" onClick={() => refresh().catch((requestError) => setError(requestError.message))}><RefreshCw size={14} /> Refresh</button></div>
+                {runs.length ? (
+                    <div className="table-scroll"><table><thead><tr><th>Run</th><th>Agent</th><th>Twin</th><th>Status</th><th>Started</th></tr></thead><tbody>
+                        {runs.map((run) => <tr key={run.id}><td><Link to={`/simulations/${run.id}`}><RecordId label="Run" value={run.id} /></Link></td><td>{run.agent.toUpperCase()}</td><td><RecordId label="Twin" value={run.twin_id} /></td><td><StatusBadge status={run.status} /></td><td>{new Date(run.created_at).toLocaleString()}</td></tr>)}
+                    </tbody></table></div>
+                ) : <p>{loading ? "Loading runs…" : "No agent runs have been recorded."}</p>}
+            </section>
+            <section className="panel" style={{ padding: 24, marginTop: 18 }}>
+                <div className="section-header"><div><span className="section-eyebrow">ASSESSMENT HISTORY</span><h2>Correlated agent workflows</h2></div></div>
+                {assessments.length ? <div className="agent-run-history">{assessments.map((assessment) => <button className="secondary-button agent-run-history-item" key={assessment.id} onClick={() => openAssessment(assessment)}><RecordId label="Assessment" value={assessment.id} /><span className="integration-meta"><StatusBadge status={assessment.status} />{Object.keys(assessment.agent_run_ids).map((name) => name.toUpperCase()).join(" + ")} · {new Date(assessment.created_at).toLocaleString()}</span></button>)}</div> : <p>No coordinated assessments have been recorded.</p>}
+            </section>
+        </main>
     );
 }
 
