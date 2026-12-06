@@ -25,6 +25,7 @@ function Simulations() {
     const navigate = useNavigate();
     const selectedApplication = applications.find((item) => item.id === applicationId);
     const assessmentAgents = ["red", "blue", "purple"].filter((name) => availableAgents.includes(name));
+    const agentResults = Object.entries(activeAssessment?.results || {});
 
     const refresh = useCallback(async () => {
         const [runRecords, appRecords, registry, assessmentRecords] = await Promise.all([
@@ -172,6 +173,27 @@ function Simulations() {
                 </button>
                 {activeAssessment && <div className="integration-meta" style={{ marginTop: 14 }}><RecordId label="Assessment" value={activeAssessment.id} /><StatusBadge status={activeAssessment.status} /></div>}
                 {assessmentEvents.map((item) => <article className="panel" key={item.event_id} style={{ marginTop: 10, padding: 12 }}><div className="integration-meta"><time>{new Date(item.occurred_at).toLocaleTimeString()}</time><StatusBadge status={item.event_type}>{item.agent?.toUpperCase()} · {item.event_type}</StatusBadge></div><p>{item.message}</p></article>)}
+                {agentResults.length > 0 && <section className="agent-run-history" aria-label="Assessment results" style={{ marginTop: 14 }}>
+                    {agentResults.map(([name, outcome]) => {
+                        const result = outcome?.result || {};
+                        const redSteps = result.data?.results || [];
+                        const blueAlerts = result.data?.alerts || [];
+                        const blueIncidents = result.data?.incidents || [];
+                        return <article className="panel" key={name} style={{ padding: 14 }}>
+                            <div className="integration-meta"><strong>{name.toUpperCase()} RESULT</strong><StatusBadge status={outcome?.status || "unknown"} /></div>
+                            {result.summary && <p>{result.summary}</p>}
+                            {outcome?.error && <p role="alert" className="onboarding-error">{outcome.error}</p>}
+                            {redSteps.map((step) => <div className="integration-meta" key={step.step_id} style={{ padding: "5px 0" }}>
+                                <span><strong>{step.step_id}</strong> · {step.message}</span><StatusBadge status={step.outcome || (step.success ? "completed" : "failed")} />
+                            </div>)}
+                            {blueAlerts.map((alert) => <div className="integration-meta" key={alert.alert_id} style={{ padding: "5px 0" }}>
+                                <span><strong>{alert.title}</strong> · {alert.description}</span><StatusBadge status={alert.severity} />
+                            </div>)}
+                            {blueIncidents.length > 0 && <p>{blueIncidents.length} correlated incident{blueIncidents.length === 1 ? "" : "s"} · risk {result.data?.risk_assessment?.level || "unknown"} ({result.data?.risk_assessment?.score ?? "—"})</p>}
+                            {outcome?.status === "completed" && name === "blue" && blueAlerts.length === 0 && <p>No alerts were produced from the observed Twin telemetry.</p>}
+                        </article>;
+                    })}
+                </section>}
                 {error && <p role="alert" className="onboarding-error"><AlertTriangle size={14} /> {error}</p>}
             </form>
 

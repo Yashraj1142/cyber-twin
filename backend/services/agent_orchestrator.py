@@ -4,12 +4,15 @@ import asyncio
 
 from backend.schemas.agent_runs import AgentEvent, AgentRunContext, AgentRunResult
 from backend.services import agent_run_store
+from backend.services.agent_registry import get_agent_execution_mode
+from backend.services.docker_agent_runtime import DockerAgentRuntime
 
 
 class AgentRunOrchestrator:
     def __init__(self, publish_event):
         self.publish_event = publish_event
         self._tasks: dict[str, asyncio.Task] = {}
+        self._docker_runtime = DockerAgentRuntime()
 
     def start(self, run, target, runner):
         task = asyncio.create_task(self.execute(run, target, runner))
@@ -45,7 +48,21 @@ class AgentRunOrchestrator:
                 telemetry_session=telemetry_session,
                 prior_results=prior_results or {},
             )
-            result = await runner.run(target, run["config"], emit_agent_event, context)
+            if get_agent_execution_mode(agent) == "docker":
+                if context.telemetry_session is not None:
+                    raise RuntimeError(
+                        "Docker-mode agents cannot receive an in-process telemetry session; "
+                        "use process mode until a telemetry bridge is configured."
+                    )
+                result = await self._docker_runtime.run(
+                    agent=agent,
+                    target=target,
+                    config=run["config"],
+                    context=context,
+                    emit_event=emit_agent_event,
+                )
+            else:
+                result = await runner.run(target, run["config"], emit_agent_event, context)
             if not isinstance(result, dict):
                 result = {"summary": str(result or "")}
             result = AgentRunResult.model_validate(result).model_dump(mode="json")

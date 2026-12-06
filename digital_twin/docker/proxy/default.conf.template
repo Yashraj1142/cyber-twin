@@ -1,6 +1,10 @@
+log_format cybertwin_json escape=json '{"remote_addr":"$remote_addr","request":"$request","status":$status,"user_agent":"$http_user_agent","agent":"$http_x_cybertwin_agent","time":"$time_iso8601"}';
+
 server {
     listen 8080;
     resolver 127.0.0.11 valid=10s ipv6=off;
+    access_log /dev/stdout cybertwin_json;
+    error_log /dev/stderr warn;
 
     location = /demo {
         return 301 /demo/;

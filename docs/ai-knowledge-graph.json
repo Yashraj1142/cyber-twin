@@ -103,18 +103,19 @@
       "implementation_status": "React/Vite UI integrates with a local ZIP upload and Docker build API; connector path onboarding remains planned",
       "frontend": {
         "role": "Dashboard, Attack Graph, Live Events, Security Score, Reports",
-        "implemented_pages": ["login/register", "dashboard", "projects/project overview", "digital twin", "simulations", "red agent", "blue SOC", "purple analysis", "incidents", "vulnerabilities", "MITRE ATT&CK", "reports", "settings"],
+        "implemented_pages": ["login/register", "dashboard", "projects/project overview", "digital twin", "simulations", "red agent", "blue SOC", "purple analysis", "attack chain", "incidents", "vulnerabilities", "MITRE ATT&CK", "security score", "reports", "settings"],
         "source_directory": "frontend/src",
         "routes_file": "frontend/src/App.jsx",
         "source_input": ["uploaded ZIP archive with a root Dockerfile (implemented)", "source location resolved by a trusted local connector (planned)"],
-        "shows": ["build progress polling (implemented)", "application/twin start-stop-delete (implemented)", "loopback target endpoint (implemented)", "simulation events and results (currently sample UI)"]
+        "shows": ["build progress polling (implemented)", "application/twin start-stop-delete (implemented)", "loopback target endpoint (implemented)", "live persisted Red and Blue assessment events/results", "attack-chain timeline and report from persisted assessment data", "derived security score from Blue risk assessment"]
       },
       "digital_twin_ui": {
         "file": "frontend/src/pages/twin/DigitalTwin.jsx",
         "implemented": ["static topology nodes", "environment selector local state", "sample state and metrics", "local 800ms sync spinner"],
         "missing": ["source upload", "source path input", "build form/progress", "connector selection", "live twin data and events"]
       },
-      "integration_status": "NewApplication uses the real upload/build/lifecycle APIs. The Simulations page reads persisted agent runs and assessments and consumes live event WebSockets. Coordinated assessment launch is disabled until adapters and the Twin telemetry provider register.",
+        "integration_status": "NewApplication uses real upload/build/lifecycle APIs. Simulations reads persisted runs/assessments and live WebSocket events. Reports, Attack Chain, and Security Score read completed assessment results. Sidebar agent links route to registered React pages. MITRE ATT&CK and Vulnerabilities pages remain routed but are temporarily hidden from sidebar navigation. Command Center agent cards use three equal-width columns with responsive stacking. Security Score is a demo-derived metric (100 minus Blue risk score), not an independent compliance score.",
+        "temporarily_hidden_from_sidebar": ["MITRE ATT&CK", "Vulnerabilities"],
       "relationships": {
         "Frontend": {"submits_to": "BackendAPI", "displays": ["BuildJobStatus", "TwinStatus", "SecurityEvents", "SimulationResults"]},
         "BackendAPI": {"authorizes_and_validates": ["SourceArchive", "ConnectorSourceReference"], "orchestrates": ["LocalConnector", "DigitalTwinManager"]},
@@ -138,14 +139,14 @@
       "build_trust_boundary": "Dockerfile build commands execute with access to the host Docker daemon; this local MVP is for trusted source only and is not an untrusted-code builder."
     },
     "agent_orchestration": {
-      "status": "Shared LangGraph coordinator, assessment/run/event persistence, target resolver, HTTP/WebSocket APIs, frontend entry point, and Blue adapter are implemented; Red/Purple adapters and concrete Twin telemetry provider are not registered yet.",
+      "status": "Shared LangGraph coordinator, assessment/run/event persistence, target resolver, HTTP/WebSocket APIs, frontend entry point, Red and Blue adapters, Docker worker dispatch, and Docker-proxy telemetry provider are implemented in this checkout; Purple remains unregistered.",
       "workflow": ["Start assessment-scoped Twin telemetry", "Run Red and Blue concurrently", "Close telemetry session", "Run Purple only when both Red and Blue completed", "Persist completed/partial/failed assessment"],
       "adapter_signature": "async run(target: DigitalTwinTarget, config: dict, emit_event, context: AgentRunContext) -> dict",
       "result_schema": "AgentRunResult v1: schema_version, summary, findings, metrics, and agent-specific data; run status remains separate. Blue data keys: alerts, incidents, risk_assessment, simulated_responses.",
-      "telemetry_contract": "TwinTelemetryEvent v1 is assessment/application/Twin scoped with telemetry_event_id, occurred_at UTC, event_type, source, optional resource, and attributes. TelemetrySession.events() is a single-consumer async iterator; close() ends the stream after Red completes.",
+      "telemetry_contract": "TwinTelemetryEvent v1 is assessment/application/Twin scoped with telemetry_event_id, occurred_at UTC, event_type, source, optional resource, and attributes. The local provider reads JSON Nginx access logs from the selected Twin proxy, filters X-Cybertwin-Agent=red-agent, and closes the assessment capture after Red completes.",
       "registration_modules": ["backend.agent_adapters.red:register()", "backend.agent_adapters.blue:register()", "backend.agent_adapters.purple:register()", "backend.agent_adapters.twin_telemetry:register()"],
-      "target_fields": {"base_url": "Host loopback reverse-proxy URL", "service_url": "Docker DNS URL for workers attached to network_name", "network_name": "Per-application internal network"},
-      "runtime_gap": "Agent adapters currently execute in the backend process, which cannot resolve Docker-only service URLs. Worker/container dispatch or a safe host-proxy-compatible agent adapter is required. Red's executor accepts demo DNS on port 3000 but not the host proxy's dynamic port/path.",
+      "target_fields": {"base_url": "Host loopback reverse-proxy URL", "service_url": "Docker DNS URL for selected app/demo service", "proxy_service_url": "Twin-internal /demo/ proxy route used for real request telemetry", "network_name": "Per-application internal network"},
+      "runtime_gap": "Red now opts into a one-shot Docker worker attached only to its Twin internal network; JSONL progress/results return through backend persistence and WebSocket events. Blue stays in process mode and consumes real proxy access logs in standard combined or structured JSON format. New proxy builds use JSON logs. Red covers RED-001 through RED-004; RED-005 through RED-007 remain not applicable until deterministic demo fixtures exist.",
       "contracts": "docs/agent-integration-contract.md defines target, runner, telemetry, assessment, and event contracts."
     },
     "current_digital_twin_implementation": {

@@ -17,8 +17,6 @@ import {
     ShieldAlert,
     ShieldCheck,
     Skull,
-    Target,
-    TriangleAlert,
     Waypoints,
 } from "lucide-react";
 
@@ -90,31 +88,26 @@ function Sidebar() {
             items: [
                 {
                     label: "Red Agent",
-                    path: "/simulations/sim-024/red",
+                    path: "/red-agent",
                     icon: Skull,
                     className: "red-nav",
                 },
                 {
                     label: "Blue SOC",
-                    path: "/simulations/sim-024/blue",
+                    path: "/blue-soc",
                     icon: ShieldCheck,
                     className: "blue-nav",
                 },
                 {
                     label: "Purple Analysis",
-                    path: "/simulations/sim-024/purple",
+                    path: "/purple-analysis",
                     icon: BrainCircuit,
                     className: "purple-nav",
                 },
                 {
                     label: "Attack Paths",
-                    path: "/simulations/sim-024",
+                    path: "/attack-chain",
                     icon: Waypoints,
-                },
-                {
-                    label: "MITRE ATT&CK",
-                    path: "/mitre",
-                    icon: Target,
                 },
             ],
         },
@@ -122,12 +115,6 @@ function Sidebar() {
         {
             title: "SECURITY",
             items: [
-                {
-                    label: "Vulnerabilities",
-                    path: "/vulnerabilities",
-                    icon: TriangleAlert,
-                    badge: "09",
-                },
                 {
                     label: "Security Score",
                     path: "/security-score",
