@@ -10,6 +10,7 @@ import Projects from "./pages/projects/Projects";
 import ProjectOverview from "./pages/projects/ProjectOverview";
 
 import DigitalTwin from "./pages/twin/DigitalTwin";
+import DigitalTwins from "./pages/twin/DigitalTwins";
 import Simulations from "./pages/simulation/Simulations";
 import SimulationDetails from "./pages/simulation/SimulationDetails";
 import SimulationResults from "./pages/simulation/SimulationResults";
@@ -20,6 +21,8 @@ import Incidents from "./pages/incidents/Incidents";
 import Vulnerabilities from "./pages/vulnerabilities/Vulnerabilities";
 import MitreAttack from "./pages/mitre/MitreAttack";
 import Reports from "./pages/reports/Reports";
+import SecurityScore from "./pages/security-score/SecurityScore";
+import AttackChain from "./pages/attack-chain/AttackChain";
 import Settings from "./pages/settings/Settings";
 import NewApplication from "./pages/applications/NewApplication";
 
@@ -70,6 +73,16 @@ function App() {
           />
 
           <Route
+            path="/digital-twins"
+            element={<DigitalTwins />}
+          />
+
+          <Route
+            path="/digital-twin/main"
+            element={<Navigate to="/digital-twins" replace />}
+          />
+
+          <Route
             path="/digital-twin/:twinId"
             element={<DigitalTwin />}
           />
@@ -77,6 +90,11 @@ function App() {
           <Route
             path="/simulations"
             element={<Simulations />}
+          />
+
+          <Route
+            path="/attack-chain"
+            element={<AttackChain />}
           />
 
           <Route
@@ -122,6 +140,11 @@ function App() {
           <Route
             path="/reports"
             element={<Reports />}
+          />
+
+          <Route
+            path="/security-score"
+            element={<SecurityScore />}
           />
 
           <Route

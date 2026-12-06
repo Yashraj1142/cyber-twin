@@ -17,14 +17,27 @@ import {
     ShieldAlert,
     ShieldCheck,
     Skull,
-    Target,
-    TriangleAlert,
     Waypoints,
 } from "lucide-react";
 
-import { NavLink } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { NavLink, useLocation } from "react-router-dom";
+import { listApplications } from "../../services/api";
 
 function Sidebar() {
+    const location = useLocation();
+    const [activeApplication, setActiveApplication] = useState(null);
+
+    useEffect(() => {
+        let mounted = true;
+        listApplications()
+            .then((applications) => {
+                if (!mounted) return;
+                setActiveApplication(applications.find((application) => application.status === "running") || applications[0] || null);
+            })
+            .catch(() => mounted && setActiveApplication(null));
+        return () => { mounted = false; };
+    }, [location.pathname]);
 
     const navigation = [
         {
@@ -53,7 +66,7 @@ function Sidebar() {
             items: [
                 {
                     label: "Digital Twins",
-                    path: "/digital-twin/main",
+                    path: "/digital-twins",
                     icon: Box,
                 },
                 {
@@ -75,31 +88,26 @@ function Sidebar() {
             items: [
                 {
                     label: "Red Agent",
-                    path: "/simulations/sim-024/red",
+                    path: "/red-agent",
                     icon: Skull,
                     className: "red-nav",
                 },
                 {
                     label: "Blue SOC",
-                    path: "/simulations/sim-024/blue",
+                    path: "/blue-soc",
                     icon: ShieldCheck,
                     className: "blue-nav",
                 },
                 {
                     label: "Purple Analysis",
-                    path: "/simulations/sim-024/purple",
+                    path: "/purple-analysis",
                     icon: BrainCircuit,
                     className: "purple-nav",
                 },
                 {
                     label: "Attack Paths",
-                    path: "/simulations/sim-024",
+                    path: "/attack-chain",
                     icon: Waypoints,
-                },
-                {
-                    label: "MITRE ATT&CK",
-                    path: "/mitre",
-                    icon: Target,
                 },
             ],
         },
@@ -107,12 +115,6 @@ function Sidebar() {
         {
             title: "SECURITY",
             items: [
-                {
-                    label: "Vulnerabilities",
-                    path: "/vulnerabilities",
-                    icon: TriangleAlert,
-                    badge: "09",
-                },
                 {
                     label: "Security Score",
                     path: "/security-score",
@@ -151,21 +153,20 @@ function Sidebar() {
 
             {/* Environment */}
             <div className="environment-card">
-
                 <div className="environment-top">
                     <CircleDot size={13} />
-                    <span>ACTIVE ENVIRONMENT</span>
+                    <span>{activeApplication ? "ACTIVE ENVIRONMENT" : "DIGITAL TWIN STATUS"}</span>
                 </div>
-
-                <div className="environment-name">
-                    E-Commerce / PROD-TWIN
-                </div>
-
+                <NavLink
+                    className="environment-name"
+                    to={activeApplication ? `/digital-twin/${encodeURIComponent(activeApplication.twin_id || activeApplication.id)}` : "/digital-twins"}
+                >
+                    {activeApplication?.name || "No saved Docker Twin"}
+                </NavLink>
                 <div className="environment-status">
-                    <span className="status-dot online" />
-                    Digital Twin Online
+                    <span className={`status-dot ${activeApplication?.status === "running" ? "online" : "offline"}`} />
+                    {activeApplication ? `${activeApplication.status} · build ${activeApplication.build_status}` : "Upload an app to create one"}
                 </div>
-
             </div>
 
             {/* Navigation */}

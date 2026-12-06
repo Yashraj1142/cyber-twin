@@ -12,12 +12,16 @@ class SelectedTool:
 
 
 class RedToolSelector:
-    """Maps plans only to the three harmless, demo-scoped HTTP checks."""
+    """Maps plan actions only to bounded, demo-scoped checks."""
 
     _allowed_tools = {
         "http_recon": "HTTP GET reconnaissance",
         "security_header_check": "HTTP security-header review",
         "auth_bruteforce": "Bounded demo credential audit",
+        "endpoint_enumeration": "Bounded demo endpoint enumeration",
+        "sql_injection_check": "Bounded demo SQL-injection assessment",
+        "access_control_check": "Bounded demo access-control assessment",
+        "rate_limit_check": "Bounded demo rate-limit assessment",
     }
 
     def select(self, step):

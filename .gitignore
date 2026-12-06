@@ -16,3 +16,6 @@ node_modules/
 # Local databases and docker volumes
 *.db
 data/
+
+# Local team handoff prompt; share directly with contributors, not through Git.
+docs/agent-integration-master-prompt.md
