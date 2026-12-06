@@ -1,99 +1,94 @@
 """
-Blue Agent - Detection Engine
+Cyber-TWIN Blue Agent - Modular Detection Engine
 
-Analyzes normalized telemetry events and detects suspicious
-security behaviour.
-
-Current MVP detection:
-    Brute-force authentication attempts.
+Evaluates all applicable detection rules and supports
+multiple alerts from a single security event.
 """
 
-from collections import defaultdict, deque
-from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, Optional
-from uuid import uuid4
+from typing import Any, Dict, List, Optional
+
+from agents.blue.config import DetectionConfig
+from agents.blue.models import SecurityEvent
+
+from agents.blue.rules.authentication import AuthenticationRules
+from agents.blue.rules.web import WebRules
+from agents.blue.rules.access_control import AccessControlRules
+from agents.blue.rules.rate_limit import RateLimitRules
 
 
 class DetectionEngine:
-    """Rule-based detection engine for the Blue Agent."""
 
     def __init__(
         self,
         brute_force_threshold: int = 5,
         brute_force_window: int = 60,
+        config: Optional[DetectionConfig] = None,
     ):
-        self.brute_force_threshold = brute_force_threshold
-        self.brute_force_window = timedelta(
-            seconds=brute_force_window
+
+        self.config = config or DetectionConfig(
+            brute_force_threshold=brute_force_threshold,
+            brute_force_window=brute_force_window,
         )
 
-        # Stores failed-login timestamps grouped by source IP.
-        self.failed_logins = defaultdict(deque)
+        self.authentication_rules = AuthenticationRules(
+            self.config
+        )
+
+        self.web_rules = WebRules(self.config)
+
+        self.access_control_rules = AccessControlRules(
+            self.config
+        )
+
+        self.rate_limit_rules = RateLimitRules(
+            self.config
+        )
+
+        self.rules = [
+            self.authentication_rules,
+            self.access_control_rules,
+            self.web_rules,
+            self.rate_limit_rules,
+        ]
+
+    def analyze_all(
+        self,
+        event,
+    ) -> List[Dict[str, Any]]:
+
+        if isinstance(event, dict):
+            event = SecurityEvent(**event)
+
+        if not isinstance(event, SecurityEvent):
+            raise ValueError("Invalid security event.")
+
+        alerts = []
+
+        for rule in self.rules:
+
+            if hasattr(rule, "analyze_all"):
+
+                rule_alerts = rule.analyze_all(event)
+
+                alerts.extend(
+                    alert.to_dict()
+                    for alert in rule_alerts
+                )
+
+            else:
+
+                alert = rule.analyze(event)
+
+                if alert is not None:
+                    alerts.append(alert.to_dict())
+
+        return alerts
 
     def analyze(
         self,
-        event: Dict[str, Any],
+        event,
     ) -> Optional[Dict[str, Any]]:
-        """
-        Analyze a normalized telemetry event.
 
-        Returns:
-            Security alert if malicious behaviour is detected.
-            None otherwise.
-        """
+        alerts = self.analyze_all(event)
 
-        if event.get("event_type") == "authentication":
-            return self._detect_brute_force(event)
-
-        return None
-
-    def _detect_brute_force(
-        self,
-        event: Dict[str, Any],
-    ) -> Optional[Dict[str, Any]]:
-        """Detect repeated failed authentication attempts."""
-
-        if event.get("status") != "failed":
-            return None
-
-        source_ip = event.get("source_ip", "unknown")
-
-        event_time = datetime.fromisoformat(
-            event["timestamp"]
-        )
-
-        attempts = self.failed_logins[source_ip]
-
-        attempts.append(event_time)
-
-        # Remove attempts that are outside our detection window.
-        cutoff = event_time - self.brute_force_window
-
-        while attempts and attempts[0] < cutoff:
-            attempts.popleft()
-
-        if len(attempts) >= self.brute_force_threshold:
-
-            alert = {
-                "alert_id": str(uuid4()),
-                "timestamp": datetime.now(
-                    timezone.utc
-                ).isoformat(),
-                "rule_id": "BLUE-AUTH-001",
-                "attack_type": "brute_force",
-                "severity": "HIGH",
-                "confidence": 0.95,
-                "source_ip": source_ip,
-                "target": event.get("target", "unknown"),
-                "event_id": event.get("event_id"),
-                "evidence": {
-                    "failed_attempts": len(attempts),
-                    "window_seconds": int(
-                        self.brute_force_window.total_seconds()
-                    ),
-                },
-            }
-
-            return alert
-
-        return None
+        return alerts[0] if alerts else None

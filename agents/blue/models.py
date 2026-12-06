@@ -95,6 +95,20 @@ class SecurityIncident:
     response_mode: str = "SIMULATION"
 
     related_event_ids: List[str] = field(default_factory=list)
+    
+    related_alert_ids: List[str] = field(default_factory=list)
+
+    occurrence_count: int = 1
+
+    first_seen: str = field(default_factory=utc_timestamp)
+
+    last_seen: str = field(default_factory=utc_timestamp)
+
+    rule_id: str = "unknown"
+
+    target: str = "unknown"
+
+    evidence: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
