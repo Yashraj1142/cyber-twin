@@ -133,13 +133,15 @@ class BlueAgent:
                 risk["risk_score"]
             )
 
-            incident = stored_incident.to_dict()
-
-            incident["risk_level"] = risk["risk_level"]
-
-            incident["risk_breakdown"] = (
-                risk["breakdown"]
+            stored_incident.risk_level = (
+                risk["risk_level"]
             )
+
+            stored_incident.risk_breakdown = (
+                risk["breakdown"].copy()
+            )
+
+            incident = stored_incident.to_dict()
 
             result["incidents"].append(incident)
 

@@ -110,6 +110,12 @@ class SecurityIncident:
 
     evidence: Dict[str, Any] = field(default_factory=dict)
 
+    risk_level: str = "LOW"
+
+    risk_breakdown: Dict[str, Any] = field(
+        default_factory=dict
+    )
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 

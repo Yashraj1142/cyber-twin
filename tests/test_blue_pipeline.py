@@ -193,3 +193,20 @@ def test_backward_compatibility():
 
     assert result["alert"] is not None
     assert result["incident"] is not None
+
+def test_risk_persistence():
+
+    blue = BlueAgent()
+
+    for i in range(5):
+        result = blue.process_event(
+            make_event(seconds=i)
+        )
+
+    stored = blue.get_incidents()[0]
+
+    assert stored["risk_score"] == result["incident"]["risk_score"]
+
+    assert stored["risk_level"] == result["incident"]["risk_level"]
+
+    assert stored["risk_breakdown"] == result["incident"]["risk_breakdown"]
