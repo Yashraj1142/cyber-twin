@@ -694,3 +694,186 @@ def test_invalid_target_format_is_rejected(target):
 
     with pytest.raises(UnsafeTargetError):
         RedToolExecutor._validate_target(target)
+
+
+@pytest.mark.parametrize(
+    "assessment_id, observation, expected",
+    [
+        ("RED-005", "synthetic_safe", "passed"),
+        ("RED-005", "synthetic_unsafe", "finding"),
+        ("RED-006", "synthetic_access_denied", "passed"),
+        ("RED-006", "synthetic_unauthorized_access", "finding"),
+        ("RED-007", "synthetic_throttling_observed", "passed"),
+        ("RED-007", "no_throttling_observed", "inconclusive"),
+        ("UNKNOWN", "unknown", "not_applicable"),
+    ],
+)
+def test_common_lab_observation_classification(
+    assessment_id,
+    observation,
+    expected,
+):
+    from agents.red.assessment import classify_lab_observation
+    from agents.red.observations import LabObservation
+
+    evidence = LabObservation(
+        fixture_verified=True,
+        baseline_valid=True,
+        observation=observation,
+        authorization_expected=True,
+    )
+
+    assert classify_lab_observation(
+        assessment_id,
+        evidence,
+    ) == expected
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["invalid", "unknown", "successful"],
+)
+def test_invalid_security_outcome(outcome):
+    from agents.red.result import RedExecutionResult
+
+    with pytest.raises(ValueError):
+        RedExecutionResult(
+            step_id="TEST",
+            action="synthetic",
+            message="Test",
+            outcome=outcome,
+        )
+
+
+def test_invalid_result_severity():
+    from agents.red.result import RedExecutionResult
+
+    with pytest.raises(ValueError):
+        RedExecutionResult(
+            step_id="TEST",
+            action="synthetic",
+            message="Test",
+            severity="invalid",
+        )
+
+
+def test_invalid_result_data():
+    from agents.red.result import RedExecutionResult
+
+    with pytest.raises(TypeError):
+        RedExecutionResult(
+            step_id="TEST",
+            action="synthetic",
+            message="Test",
+            data="invalid",
+        )
+
+
+@pytest.mark.parametrize(
+    "step_id, action, observation, expected",
+    [
+        (
+            "RED-005",
+            "sql_injection_check",
+            "synthetic_safe",
+            "passed",
+        ),
+        (
+            "RED-006",
+            "access_control_check",
+            "synthetic_access_denied",
+            "passed",
+        ),
+        (
+            "RED-007",
+            "rate_limit_check",
+            "synthetic_throttling_observed",
+            "passed",
+        ),
+        (
+            "RED-005",
+            "sql_injection_check",
+            "server_error",
+            "inconclusive",
+        ),
+    ],
+)
+def test_lab_result_mapping(
+    step_id,
+    action,
+    observation,
+    expected,
+):
+    import json
+    from dataclasses import asdict
+
+    from agents.red.assessment import build_lab_result
+    from agents.red.observations import LabObservation
+
+    evidence = LabObservation(
+        fixture_verified=True,
+        baseline_valid=True,
+        observation=observation,
+        authorization_expected=True,
+    )
+
+    result = build_lab_result(
+        step_id,
+        action,
+        evidence,
+    )
+
+    assert result.step_id == step_id
+    assert result.action == action
+    assert result.outcome == expected
+    assert result.success is True
+
+    json.dumps(asdict(result))
+
+def test_result_to_dict():
+    from agents.red.result import RedExecutionResult
+
+    result = RedExecutionResult(
+        step_id="TEST-001",
+        action="synthetic",
+        message="Test observation",
+        outcome="inconclusive",
+    )
+
+    payload = result.to_dict()
+
+    assert isinstance(payload, dict)
+    assert payload["step_id"] == "TEST-001"
+    assert payload["outcome"] == "inconclusive"
+
+
+def test_error_result_classification():
+    from agents.red.result import build_error_result
+
+    result = build_error_result(
+        "TEST-002",
+        "synthetic",
+        "target_unavailable",
+    )
+
+    assert result.success is False
+    assert result.outcome == "error"
+    assert result.finding_type is None
+    assert result.data["assessment_completed"] is False
+
+
+def test_error_result_serialization():
+    import json
+    from agents.red.result import build_error_result
+
+    result = build_error_result(
+        "TEST-003",
+        "synthetic",
+        "timeout",
+    )
+
+    payload = json.loads(
+        json.dumps(result.to_dict())
+    )
+
+    assert payload["outcome"] == "error"
+    assert payload["success"] is False
