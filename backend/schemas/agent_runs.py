@@ -81,6 +81,8 @@ class DigitalTwinTarget(BaseModel):
     base_url: str
     # Docker DNS URL reachable only by a trusted worker attached to network_name.
     service_url: str
+    # Internal proxy address used by workers when request telemetry is needed.
+    proxy_service_url: str | None = None
     application_url: str
     demo_url: str | None = None
     network_name: str

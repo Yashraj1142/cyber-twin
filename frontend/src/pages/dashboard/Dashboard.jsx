@@ -57,7 +57,7 @@ function Dashboard() {
 
             {error && <div role="alert" className="onboarding-error">Live data unavailable: {error}</div>}
 
-            <div className="stats-grid">
+            <div className="stats-grid dashboard-stats-grid">
                 <StatCard label="RECENT RUNS" value={String(runs.length)} description="Persisted agent runs" icon={Activity} />
                 <StatCard label="ACTIVE RUNS" value={String(activeRuns.length)} description="Queued or running" icon={Skull} />
                 <StatCard label="COMPLETED" value={String(completedRuns.length)} description="Recorded completed runs" icon={ShieldCheck} />

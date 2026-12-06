@@ -21,6 +21,8 @@ import Incidents from "./pages/incidents/Incidents";
 import Vulnerabilities from "./pages/vulnerabilities/Vulnerabilities";
 import MitreAttack from "./pages/mitre/MitreAttack";
 import Reports from "./pages/reports/Reports";
+import SecurityScore from "./pages/security-score/SecurityScore";
+import AttackChain from "./pages/attack-chain/AttackChain";
 import Settings from "./pages/settings/Settings";
 import NewApplication from "./pages/applications/NewApplication";
 
@@ -91,6 +93,11 @@ function App() {
           />
 
           <Route
+            path="/attack-chain"
+            element={<AttackChain />}
+          />
+
+          <Route
             path="/simulations/:simulationId"
             element={<SimulationDetails />}
           />
@@ -133,6 +140,11 @@ function App() {
           <Route
             path="/reports"
             element={<Reports />}
+          />
+
+          <Route
+            path="/security-score"
+            element={<SecurityScore />}
           />
 
           <Route
