@@ -1,18 +1,23 @@
-# Python bytecode and virtual environments
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
+
+# Virtual environments
 venv/
 env/
+.venv/
+.env/
 
 # Environment variables & secrets
 .env
-*.pem
-secrets/
 
-# Node modules for the dashboard
+# Testing
+.pytest_cache/
+
+# Node dependencies
 node_modules/
 
-# Local databases and docker volumes
+# Local databases and Docker volumes
 *.db
 data/
