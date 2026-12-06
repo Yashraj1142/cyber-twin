@@ -12,6 +12,7 @@ function Simulations() {
     const [assessments, setAssessments] = useState([]);
     const [applications, setApplications] = useState([]);
     const [availableAgents, setAvailableAgents] = useState([]);
+    const [telemetryAvailable, setTelemetryAvailable] = useState(false);
     const [agent, setAgent] = useState("red");
     const [targetProfile, setTargetProfile] = useState("demo");
     const [applicationId, setApplicationId] = useState("");
@@ -23,6 +24,7 @@ function Simulations() {
     const assessmentSocket = useRef(null);
     const navigate = useNavigate();
     const selectedApplication = applications.find((item) => item.id === applicationId);
+    const assessmentAgents = ["red", "blue", "purple"].filter((name) => availableAgents.includes(name));
 
     const refresh = useCallback(async () => {
         const [runRecords, appRecords, registry, assessmentRecords] = await Promise.all([
@@ -32,6 +34,7 @@ function Simulations() {
         const readyApps = appRecords.filter((item) => item.status === "running" && item.build_status === "ready");
         setApplications(readyApps);
         setAvailableAgents(registry.available || []);
+        setTelemetryAvailable(Boolean(registry.telemetry_available));
         setAssessments(assessmentRecords);
         setApplicationId((current) => readyApps.some((item) => item.id === current) ? current : readyApps[0]?.id || "");
     }, []);
@@ -66,7 +69,7 @@ function Simulations() {
         assessmentSocket.current?.close();
         setAssessmentEvents([]);
         try {
-            const assessment = await createAssessment({ applicationId, targetProfile });
+            const assessment = await createAssessment({ applicationId, targetProfile, agents: assessmentAgents });
             setActiveAssessment(assessment);
             assessmentSocket.current = streamAssessment(assessment.id, {
                 onEvent: (message) => {
@@ -137,7 +140,7 @@ function Simulations() {
                     setAgent(selectedAgent);
                     setTargetProfile(selectedAgent === "red" ? "demo" : "application");
                 }}>
-                    {["red", "blue", "purple"].map((name) => <option key={name} value={name} disabled={!availableAgents.includes(name)}>{name.toUpperCase()}{availableAgents.includes(name) ? "" : " · not registered"}</option>)}
+                    {["red", "blue", "purple"].map((name) => <option key={name} value={name} disabled={!availableAgents.includes(name) || name !== "red"}>{name.toUpperCase()}{!availableAgents.includes(name) ? " · not registered" : name !== "red" ? " · assessment only" : ""}</option>)}
                 </SelectField>
                 <SelectField id="single-run-target-profile" label="Target profile" value={agent === "red" ? targetProfile : "application"} onChange={(event) => setTargetProfile(event.target.value)}>
                     {agent === "red" ? <>
@@ -147,21 +150,24 @@ function Simulations() {
                 </SelectField>
                 {!loading && !applications.length && <p>No running Docker Twins found.</p>}
                 {!loading && !availableAgents.length && <p>Agent adapters are not registered in this develop checkout yet. Runs will become launchable when their branches are integrated.</p>}
+                {agent !== "red" && <p>This agent requires a coordinated assessment and cannot run alone.</p>}
                 {error && <p role="alert" className="onboarding-error"><AlertTriangle size={14} /> {error}</p>}
-                <button className="primary-button" disabled={!applicationId || (agent === "red" && targetProfile === "demo" && !selectedApplication?.demo_url) || !availableAgents.includes(agent) || starting}>
+                <button className="primary-button" disabled={agent !== "red" || !applicationId || (targetProfile === "demo" && !selectedApplication?.demo_url) || !availableAgents.includes(agent) || starting}>
                     <Play size={14} /> {starting ? "Starting…" : "Start run"}
                 </button>
             </form>
 
             <form className="panel" onSubmit={launchAssessment} style={{ padding: 24, marginBottom: 18 }}>
-                <div className="section-header"><div><span className="section-eyebrow">COORDINATED WORKFLOW</span><h2>Start Red + Blue + Purple assessment</h2></div><Activity size={16} /></div>
-                <p>Red exercises the selected Twin while Blue observes Twin telemetry. Purple correlates their completed results.</p>
+                <div className="section-header"><div><span className="section-eyebrow">COORDINATED WORKFLOW</span><h2>Start a coordinated assessment</h2></div><Activity size={16} /></div>
+                <p>Red exercises the selected Twin while Blue observes Twin telemetry. Purple is included when its adapter is registered.</p>
+                <p>Selected agents: {assessmentAgents.length ? assessmentAgents.map((name) => name.toUpperCase()).join(" + ") : "none registered"}</p>
                 <SelectField id="assessment-target-profile" label="Target profile" value={targetProfile} onChange={(event) => setTargetProfile(event.target.value)}>
                     <option value="demo" disabled={!selectedApplication?.demo_url}>Demo service (login page)</option>
                     <option value="application" disabled>Uploaded app · Red adapter support pending</option>
                 </SelectField>
-                {!loading && !["red", "blue", "purple"].every((name) => availableAgents.includes(name)) && <p>All three agent adapters must be registered before a coordinated assessment can start.</p>}
-                <button className="primary-button" disabled={!applicationId || targetProfile !== "demo" || !selectedApplication?.demo_url || !["red", "blue", "purple"].every((name) => availableAgents.includes(name)) || starting}>
+                {!loading && (!availableAgents.includes("red") || !availableAgents.includes("blue")) && <p>Red and Blue adapters must be registered before a coordinated assessment can start.</p>}
+                {!loading && availableAgents.includes("blue") && !telemetryAvailable && <p>Twin telemetry provider is not registered yet.</p>}
+                <button className="primary-button" disabled={!applicationId || targetProfile !== "demo" || !selectedApplication?.demo_url || !availableAgents.includes("red") || !availableAgents.includes("blue") || !telemetryAvailable || starting}>
                     <Play size={14} /> {starting ? "Assessment running…" : "Start coordinated assessment"}
                 </button>
                 {activeAssessment && <div className="integration-meta" style={{ marginTop: 14 }}><RecordId label="Assessment" value={activeAssessment.id} /><StatusBadge status={activeAssessment.status} /></div>}

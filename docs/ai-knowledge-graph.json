@@ -138,7 +138,7 @@
       "build_trust_boundary": "Dockerfile build commands execute with access to the host Docker daemon; this local MVP is for trusted source only and is not an untrusted-code builder."
     },
     "agent_orchestration": {
-      "status": "Shared LangGraph coordinator, assessment/run/event persistence, target resolver, HTTP/WebSocket APIs, and frontend entry point implemented; agent adapters and concrete Twin telemetry provider are not registered yet.",
+      "status": "Shared LangGraph coordinator, assessment/run/event persistence, target resolver, HTTP/WebSocket APIs, frontend entry point, and Blue adapter are implemented; Red/Purple adapters and concrete Twin telemetry provider are not registered yet.",
       "workflow": ["Start assessment-scoped Twin telemetry", "Run Red and Blue concurrently", "Close telemetry session", "Run Purple only when both Red and Blue completed", "Persist completed/partial/failed assessment"],
       "adapter_signature": "async run(target: DigitalTwinTarget, config: dict, emit_event, context: AgentRunContext) -> dict",
       "result_schema": "AgentRunResult v1: schema_version, summary, findings, metrics, and agent-specific data; run status remains separate. Blue data keys: alerts, incidents, risk_assessment, simulated_responses.",

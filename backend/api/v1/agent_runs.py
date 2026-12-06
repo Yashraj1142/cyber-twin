@@ -31,7 +31,12 @@ assessment_orchestrator = AssessmentOrchestrator(_publish_event)
 
 @router.get("/agents")
 def list_registered_agents():
-    return {"available": available_agents(), "supported": ["red", "blue", "purple"]}
+    return {
+        "available": available_agents(),
+        "supported": ["red", "blue", "purple"],
+        "assessment_only": ["blue", "purple"],
+        "telemetry_available": telemetry_available(),
+    }
 
 
 @router.get("/events")
@@ -47,6 +52,11 @@ def list_recent_agent_events(
 
 @router.post("/agent-runs", status_code=202)
 async def start_agent_run(request: AgentRunCreate):
+    if request.agent.value in {"blue", "purple"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The {request.agent.value.title()} Agent requires a correlated assessment; use POST /api/v1/assessments",
+        )
     runner = get_agent_runner(request.agent.value)
     if runner is None:
         raise HTTPException(

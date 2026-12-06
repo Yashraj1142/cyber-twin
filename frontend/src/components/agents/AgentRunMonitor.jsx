@@ -100,6 +100,7 @@ function AgentRunMonitor({ agent, title, description }) {
     }
 
     const isAvailable = availableAgents.includes(agent);
+    const isStandaloneSupported = agent === "red";
     const isActive = activeRun && ["queued", "running"].includes(activeRun.status);
     const selectedApp = applications.find((item) => item.id === applicationId);
     const selectedTargetUrl = targetProfile === "demo" ? selectedApp?.demo_url : selectedApp?.target_url;
@@ -113,7 +114,7 @@ function AgentRunMonitor({ agent, title, description }) {
                     <h1>{title}</h1>
                     <p>{description}</p>
                 </div>
-                <StatusBadge status={isAvailable ? "ready" : "adapter-not-registered"}>{isAvailable ? "Adapter ready" : "Adapter not registered"}</StatusBadge>
+                <StatusBadge status={!isAvailable ? "adapter-not-registered" : isStandaloneSupported ? "ready" : "assessment-required"}>{!isAvailable ? "Adapter not registered" : isStandaloneSupported ? "Adapter ready" : "Assessment required"}</StatusBadge>
             </section>
 
             <section className="panel" style={{ padding: 24, marginBottom: 18 }}>
@@ -128,7 +129,8 @@ function AgentRunMonitor({ agent, title, description }) {
                 {selectedApp && selectedTargetUrl && <div className="integration-meta"><RecordId label="Application" value={selectedApp.id} />Backend-resolved target <a className="integration-endpoint" href={selectedTargetUrl} target="_blank" rel="noreferrer">{selectedTargetUrl}</a></div>}
                 {!loading && !applications.length && <p>No running Docker Twins found. Upload and start an application first.</p>}
                 {!loading && !isAvailable && <p>This agent branch is not registered in the backend yet. The page will show its real events after the adapter is integrated.</p>}
-                <button className="primary-button" onClick={startRun} disabled={!applicationId || (targetProfile === "demo" && !selectedApp?.demo_url) || !isAvailable || starting || isActive}>
+                {isAvailable && !isStandaloneSupported && <p>This agent runs inside a coordinated assessment. Start it from Simulations with the required agents.</p>}
+                <button className="primary-button" onClick={startRun} disabled={!isStandaloneSupported || !applicationId || (targetProfile === "demo" && !selectedApp?.demo_url) || !isAvailable || starting || isActive}>
                     <Play size={14} /> {starting || isActive ? "Run in progress…" : `Start ${title} run`}
                 </button>
                 {error && <p role="alert" className="onboarding-error"><AlertTriangle size={14} /> {error}</p>}

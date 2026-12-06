@@ -1,102 +1,95 @@
-"""CYBER-TWIN Blue Agent backend adapter.
-
-Thin integration layer only. The Blue detection/correlation/risk logic remains in
-``agents.blue``. This module consumes the assessment-scoped telemetry session,
-forwards normalized telemetry to ``BlueAgent``, emits shared progress events,
-and returns an AgentRunResult-v1-shaped JSON-serializable dictionary.
-
-The shared integration classes/registry are intentionally not redefined here;
-they are owned by the backend integration branch.
-"""
+"""Adapter from the Blue module to Integration Contract v1."""
 
 from __future__ import annotations
 
 import inspect
 from dataclasses import asdict, is_dataclass
-from typing import Any, AsyncIterator, Dict, Mapping, Optional
+from ipaddress import ip_address
+from typing import Any, Mapping
 
 from agents.blue.blue_agent import BlueAgent
 from agents.blue.config import DetectionConfig
-
-SCHEMA_VERSION = "1"
-AGENT_NAME = "blue"
+from backend.schemas.agent_runs import AgentRunContext, DigitalTwinTarget
 
 
 def _plain(value: Any) -> Any:
-    """Convert common contract/model objects to JSON-friendly Python values."""
+    """Convert Blue model values to JSON-friendly Python values."""
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     if is_dataclass(value):
-        return {k: _plain(v) for k, v in asdict(value).items()}
+        return {key: _plain(item) for key, item in asdict(value).items()}
     if isinstance(value, Mapping):
-        return {str(k): _plain(v) for k, v in value.items()}
+        return {str(key): _plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set)):
-        return [_plain(v) for v in value]
+        return [_plain(item) for item in value]
     if hasattr(value, "model_dump"):
-        return _plain(value.model_dump())
+        return _plain(value.model_dump(mode="json"))
     if hasattr(value, "dict"):
         return _plain(value.dict())
     if hasattr(value, "__dict__"):
-        return {
-            k: _plain(v)
-            for k, v in vars(value).items()
-            if not k.startswith("_")
-        }
+        return {key: _plain(item) for key, item in vars(value).items() if not key.startswith("_")}
     return str(value)
 
 
-def _get(obj: Any, *names: str, default: Any = None) -> Any:
-    if isinstance(obj, Mapping):
-        for name in names:
-            if name in obj:
-                return obj[name]
-        return default
-    for name in names:
-        if hasattr(obj, name):
-            return getattr(obj, name)
-    return default
+def _blue_event_type(event_type: Any) -> str:
+    """Map provider event names to the event categories Blue currently handles."""
+    if not isinstance(event_type, str):
+        raise ValueError("Telemetry event_type must be a string")
+    value = event_type.strip().lower().replace(".", "_").replace("-", "_")
+    if value.startswith(("authentication", "auth", "login")):
+        return "authentication"
+    if value.startswith(("http", "web", "request")):
+        return "http_request"
+    if value.startswith(("network", "connection", "flow")):
+        return "network"
+    if value.startswith(("process", "execution")):
+        return "process"
+    if value in {"authentication", "http_request", "network", "process"}:
+        return value
+    raise ValueError(f"Blue does not support telemetry event type: {event_type}")
 
 
-def _build_config(config: Optional[Mapping[str, Any]]) -> DetectionConfig:
-    """Apply only fields owned by DetectionConfig; ignore coordinator metadata."""
-    if not config:
-        return DetectionConfig()
-    allowed = DetectionConfig.__dataclass_fields__.keys()
-    values = {name: config[name] for name in allowed if name in config}
-    return DetectionConfig(**values)
-
-
-def _telemetry_to_blue_event(event: Any) -> Dict[str, Any]:
-    """Translate a TwinTelemetryEvent-like object to Blue's existing input shape."""
+def _telemetry_to_blue_event(event: Any) -> dict[str, Any]:
+    """Translate the shared TwinTelemetryEvent envelope into Blue's input model."""
     raw = _plain(event)
     if not isinstance(raw, dict):
-        raise ValueError("Twin telemetry event must be object-like.")
+        raise ValueError("Twin telemetry event must be object-like")
 
-    details = raw.get("details")
-    metadata = raw.get("metadata")
-    if not isinstance(metadata, dict):
-        metadata = details if isinstance(details, dict) else {}
+    attributes = raw.get("attributes")
+    if not isinstance(attributes, dict):
+        attributes = {}
 
-    event_id = raw.get("telemetry_event_id") or raw.get("event_id")
-    timestamp = raw.get("occurred_at") or raw.get("timestamp")
-    target = raw.get("target") or raw.get("resource") or "unknown"
+    # Keep support for legacy fixture names while the provider migrates to v1.
+    legacy_details = raw.get("details")
+    if isinstance(legacy_details, dict):
+        attributes = {**legacy_details, **attributes}
+    legacy_metadata = raw.get("metadata")
+    if isinstance(legacy_metadata, dict):
+        attributes = {**legacy_metadata, **attributes}
 
-    translated = {
-        "event_type": raw.get("event_type"),
-        "source_ip": raw.get("source_ip") or raw.get("source") or "unknown",
-        "target": target,
-        "action": raw.get("action", metadata.get("action", "unknown")),
-        "status": raw.get("status", metadata.get("status", "unknown")),
-        "metadata": metadata,
+    source_ip = attributes.get("source_ip") or attributes.get("client_ip") or raw.get("source_ip")
+    if source_ip is None:
+        legacy_source = raw.get("source")
+        if isinstance(legacy_source, str):
+            try:
+                ip_address(legacy_source)
+                source_ip = legacy_source
+            except ValueError:
+                source_ip = "unknown"
+
+    return {
+        "event_type": _blue_event_type(raw.get("event_type")),
+        "source_ip": str(source_ip or "unknown"),
+        "target": str(attributes.get("target") or raw.get("target") or raw.get("resource") or "unknown"),
+        "action": str(attributes.get("action") or raw.get("action") or "unknown").strip().lower(),
+        "status": str(attributes.get("status") or raw.get("status") or "unknown").strip().lower(),
+        "event_id": str(raw.get("telemetry_event_id") or raw.get("event_id") or ""),
+        "timestamp": str(raw.get("occurred_at") or raw.get("timestamp") or ""),
+        "metadata": attributes,
     }
-    if event_id is not None:
-        translated["event_id"] = str(event_id)
-    if timestamp is not None:
-        translated["timestamp"] = str(timestamp)
-    return translated
 
 
-async def _emit(emit_event: Any, event_type: str, message: str, data: Dict[str, Any]) -> None:
+async def _emit(emit_event, event_type: str, message: str, data: dict[str, Any]) -> None:
     if emit_event is None:
         return
     result = emit_event(event_type, message, _plain(data))
@@ -104,125 +97,217 @@ async def _emit(emit_event: Any, event_type: str, message: str, data: Dict[str, 
         await result
 
 
-def _risk_assessment(incidents: list[Dict[str, Any]]) -> Dict[str, Any]:
+def _severity(value: Any) -> str:
+    normalized = str(value or "unknown").strip().lower()
+    return normalized if normalized in {"info", "low", "medium", "high", "critical", "unknown"} else "unknown"
+
+
+def _normalize_alert(alert: Mapping[str, Any]) -> dict[str, Any]:
+    alert = _plain(alert)
+    return {
+        **alert,
+        "alert_id": str(alert.get("alert_id") or ""),
+        "title": str(alert.get("title") or alert.get("attack_type") or alert.get("rule_id") or "Blue alert"),
+        "description": str(alert.get("description") or alert.get("attack_type") or "Blue detected suspicious activity"),
+        "severity": _severity(alert.get("severity")),
+        "status": str(alert.get("status") or "open").lower(),
+        "telemetry_event_ids": list(dict.fromkeys(
+            [str(item) for item in alert.get("related_event_ids", [])]
+            + ([str(alert["event_id"])] if alert.get("event_id") else [])
+        )),
+    }
+
+
+def _normalize_incident(incident: Mapping[str, Any]) -> dict[str, Any]:
+    incident = _plain(incident)
+    alert_ids = incident.get("related_alert_ids") or ([incident["alert_id"]] if incident.get("alert_id") else [])
+    return {
+        **incident,
+        "incident_id": str(incident.get("incident_id") or ""),
+        "title": str(incident.get("title") or incident.get("attack_type") or "Blue incident"),
+        "severity": _severity(incident.get("severity")),
+        "status": str(incident.get("status") or "open").lower(),
+        "alert_ids": list(dict.fromkeys(str(item) for item in alert_ids)),
+    }
+
+
+def _finding_from_alert(alert: Mapping[str, Any]) -> dict[str, Any]:
+    alert = _normalize_alert(alert)
+    evidence = alert.get("evidence")
+    evidence_records = []
+    for telemetry_id in alert["telemetry_event_ids"]:
+        evidence_records.append({"telemetry_event_id": telemetry_id, "details": evidence or {}})
+    if not evidence_records and evidence:
+        evidence_records.append({"details": _plain(evidence)})
+    return {
+        "finding_id": alert["alert_id"],
+        "kind": str(alert.get("attack_type") or "security_alert"),
+        "title": alert["title"],
+        "description": alert["description"],
+        "severity": alert["severity"],
+        "status": "observed",
+        "confidence": alert.get("confidence"),
+        "evidence": evidence_records,
+        "metadata": {key: _plain(value) for key, value in alert.items() if key not in {"evidence"}},
+    }
+
+
+def _risk_assessment(incidents: list[dict[str, Any]]) -> dict[str, Any]:
     if not incidents:
         return {
-            "risk_score": 0,
-            "risk_level": "LOW",
-            "incident_count": 0,
+            "score": 0,
+            "level": "low",
+            "rationale": "Blue did not create any incidents during this capture window.",
+            "alert_ids": [],
+            "incident_ids": [],
         }
     highest = max(incidents, key=lambda item: int(item.get("risk_score", 0)))
+    incident_ids = [str(item["incident_id"]) for item in incidents if item.get("incident_id")]
+    alert_ids = list(dict.fromkeys(
+        str(alert_id)
+        for incident in incidents
+        for alert_id in incident.get("alert_ids", [])
+    ))
+    score = max(0, min(100, int(highest.get("risk_score", 0))))
+    level = _severity(highest.get("risk_level") or highest.get("severity"))
     return {
-        "risk_score": int(highest.get("risk_score", 0)),
-        "risk_level": highest.get("risk_level") or highest.get("severity", "LOW"),
-        "incident_count": len(incidents),
-        "highest_risk_incident_id": highest.get("incident_id"),
+        "score": score,
+        "level": level,
+        "rationale": f"Highest correlated incident risk is {score}/100 across {len(incidents)} incident(s).",
+        "alert_ids": alert_ids,
+        "incident_ids": incident_ids,
     }
 
 
-def _finding_from_alert(alert: Dict[str, Any]) -> Dict[str, Any]:
-    """Map a Blue alert to the minimum shared finding semantics described by v1."""
+def _normalize_response(response: Mapping[str, Any], incident_by_alert: dict[str, str]) -> dict[str, Any]:
+    response = _plain(response)
+    alert_id = str(response.get("alert_id") or "")
+    status = str(response.get("status") or "RECOMMENDED").lower()
+    if status in {"recommended", "recommendation"}:
+        status = "proposed"
+    elif status not in {"proposed", "simulated", "blocked", "failed"}:
+        status = "proposed"
+    incident_id = incident_by_alert.get(alert_id)
     return {
-        "id": alert.get("alert_id"),
-        "type": alert.get("attack_type", "security_alert"),
-        "severity": str(alert.get("severity", "LOW")).lower(),
-        "outcome": "detected",
-        "confidence": alert.get("confidence"),
-        "evidence": _plain(alert.get("evidence", {})),
-        "data": _plain(alert),
+        **response,
+        "response_id": str(response.get("response_id") or ""),
+        "action": str(response.get("recommended_action") or response.get("action") or "monitor"),
+        "status": status,
+        "rationale": "Blue recorded a simulated response recommendation; no defensive action was applied to the Twin.",
+        "incident_ids": [incident_id] if incident_id else [],
     }
 
 
-async def run(context: Any, config: Optional[dict] = None, emit_event: Any = None) -> Dict[str, Any]:
-    """Run Blue for one assessment-scoped telemetry session.
+def _build_config(config: Mapping[str, Any] | None) -> DetectionConfig:
+    if not config:
+        return DetectionConfig()
+    allowed = DetectionConfig.__dataclass_fields__.keys()
+    return DetectionConfig(**{name: config[name] for name in allowed if name in config})
 
-    Expected v1 context fields are ``target``, ``assessment_id`` and a telemetry
-    session (``telemetry_session`` or ``telemetry``). The session must expose
-    ``events()`` as an async stream. The coordinator owns session closure.
 
-    ``config`` and ``emit_event`` are optional compatibility parameters so this
-    adapter can be exercised before the shared backend classes land in this
-    branch. When supplied by context, context-owned values take precedence.
-    """
-    session = _get(context, "telemetry_session", "telemetry")
+def _validate_scope(event: Any, target: DigitalTwinTarget, context: AgentRunContext) -> None:
+    event_assessment = getattr(event, "assessment_id", None)
+    event_application = getattr(event, "application_id", None)
+    event_twin = getattr(event, "twin_id", None)
+    if isinstance(event, Mapping):
+        event_assessment = event.get("assessment_id", event_assessment)
+        event_application = event.get("application_id", event_application)
+        event_twin = event.get("twin_id", event_twin)
+    for actual, expected, label in (
+        (event_assessment, context.assessment_id, "assessment_id"),
+        (event_application, target.application_id, "application_id"),
+        (event_twin, target.twin_id, "twin_id"),
+    ):
+        if actual is not None and actual != expected:
+            raise ValueError(f"Twin telemetry {label} does not match this Blue run")
+
+
+async def run(
+    target: DigitalTwinTarget,
+    config: dict[str, Any],
+    emit_event,
+    context: AgentRunContext,
+) -> dict[str, Any]:
+    """Consume the assessment telemetry stream and return AgentRunResult v1."""
+    session = context.telemetry_session
     if session is None or not hasattr(session, "events"):
-        raise ValueError("Blue requires an assessment-scoped TelemetrySession.")
+        raise ValueError("Blue requires an assessment-scoped TelemetrySession")
 
-    context_config = _get(context, "config", default=None)
-    effective_config = context_config if isinstance(context_config, Mapping) else config
-    callback = _get(context, "emit_event", default=None) or emit_event
-    assessment_id = _get(context, "assessment_id", default=None)
-
-    blue = BlueAgent(config=_build_config(effective_config))
+    blue = BlueAgent(config=_build_config(config))
     seen_telemetry_ids: set[str] = set()
     invalid_events = 0
 
-    await _emit(
-        callback,
-        "blue.run.started",
-        "Blue telemetry monitoring started.",
-        {"assessment_id": assessment_id},
-    )
+    await _emit(emit_event, "blue.monitoring.started", "Blue telemetry monitoring started.", {})
 
     async for telemetry in session.events():
-        telemetry_id = _get(telemetry, "telemetry_event_id", "event_id")
-        if telemetry_id is not None:
-            telemetry_id = str(telemetry_id)
-            if telemetry_id in seen_telemetry_ids:
-                continue
-            seen_telemetry_ids.add(telemetry_id)
-
         try:
-            result = blue.process_event(_telemetry_to_blue_event(telemetry))
+            _validate_scope(telemetry, target, context)
+            normalized = _telemetry_to_blue_event(telemetry)
+            telemetry_id = normalized["event_id"]
+            if telemetry_id:
+                if telemetry_id in seen_telemetry_ids:
+                    continue
+                seen_telemetry_ids.add(telemetry_id)
+            result = blue.process_event(normalized)
         except ValueError as exc:
             invalid_events += 1
+            event_id = getattr(telemetry, "telemetry_event_id", None)
+            if isinstance(telemetry, Mapping):
+                event_id = telemetry.get("telemetry_event_id", event_id)
             await _emit(
-                callback,
+                emit_event,
                 "blue.telemetry.rejected",
-                "Blue rejected an unsupported or invalid telemetry event.",
-                {"telemetry_event_id": telemetry_id, "error": str(exc)},
+                "Blue rejected unsupported, invalid, or out-of-scope telemetry.",
+                {"telemetry_event_id": event_id, "error": str(exc)},
             )
             continue
 
         if result.get("duplicate"):
             continue
 
-        for alert in result.get("alerts", []):
-            await _emit(
-                callback,
-                "blue.alert.created",
-                f"Blue detected {alert.get('attack_type', 'suspicious activity')}.",
-                {"alert": alert, "telemetry_event_id": telemetry_id},
-            )
+        for raw_alert in result.get("alerts", []):
+            alert = _normalize_alert(raw_alert)
+            await _emit(emit_event, "blue.alert.created", f"Blue detected {alert['title']}.", {"alert": alert})
 
-        for incident in result.get("incidents", []):
+        event_incidents = [_normalize_incident(item) for item in result.get("incidents", [])]
+        event_incident_by_alert = {
+            alert_id: incident["incident_id"]
+            for incident in event_incidents
+            for alert_id in incident["alert_ids"]
+        }
+        for incident in event_incidents:
             await _emit(
-                callback,
+                emit_event,
                 "blue.incident.updated",
-                f"Blue updated incident {incident.get('incident_id', 'unknown')}.",
-                {"incident": incident, "telemetry_event_id": telemetry_id},
+                f"Blue updated incident {incident['incident_id']}.",
+                {"incident": incident},
             )
 
         for response in result.get("responses", []):
             await _emit(
-                callback,
+                emit_event,
                 "blue.response.simulated",
-                "Blue generated a simulated defensive response.",
-                {"response": response, "telemetry_event_id": telemetry_id},
+                "Blue generated a simulated defensive response recommendation.",
+                {"response": _normalize_response(response, event_incident_by_alert)},
             )
 
-    alerts = blue.get_alerts()
-    incidents = blue.get_incidents()
-    responses = blue.get_responses()
-    status = blue.get_status()
+    alerts = [_normalize_alert(alert) for alert in blue.get_alerts()]
+    incidents = [_normalize_incident(incident) for incident in blue.get_incidents()]
+    incident_by_alert = {
+        alert_id: incident["incident_id"]
+        for incident in incidents
+        for alert_id in incident["alert_ids"]
+    }
+    responses = [_normalize_response(response, incident_by_alert) for response in blue.get_responses()]
     risk = _risk_assessment(incidents)
+    status = blue.get_status()
 
+    await _emit(emit_event, "blue.risk.assessed", "Blue completed the assessment risk summary.", risk)
     await _emit(
-        callback,
-        "blue.run.completed",
+        emit_event,
+        "blue.monitoring.completed",
         "Blue telemetry monitoring completed.",
         {
-            "assessment_id": assessment_id,
             "events_processed": status["events_processed"],
             "alerts_generated": status["alerts_generated"],
             "incidents_created": status["incidents_created"],
@@ -230,38 +315,37 @@ async def run(context: Any, config: Optional[dict] = None, emit_event: Any = Non
     )
 
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": "1.0",
         "summary": (
             f"Blue processed {status['events_processed']} telemetry events, "
-            f"generated {len(alerts)} published alerts and tracked "
-            f"{len(incidents)} incidents."
+            f"generated {len(alerts)} published alerts and tracked {len(incidents)} incidents."
         ),
         "findings": [_finding_from_alert(alert) for alert in alerts],
         "metrics": {
-            **_plain(status),
+            **{
+                key: value
+                for key, value in _plain(status).items()
+                if isinstance(value, (int, float, bool))
+            },
             "telemetry_ids_seen": len(seen_telemetry_ids),
             "invalid_telemetry_events": invalid_events,
         },
         "data": {
-            "alerts": _plain(alerts),
-            "incidents": _plain(incidents),
-            "risk_assessment": _plain(risk),
-            "simulated_responses": _plain(responses),
+            "alerts": alerts,
+            "incidents": incidents,
+            "risk_assessment": risk,
+            "simulated_responses": responses,
         },
     }
 
 
 def register() -> None:
-    """Register Blue through the shared backend registry when it is available."""
-    try:
-        from backend.agent_adapters.registry import register_agent_runner
-    except ImportError:
-        try:
-            from backend.agents.registry import register_agent_runner
-        except ImportError as exc:
-            raise RuntimeError(
-                "Shared agent adapter registry is not present in this branch yet. "
-                "Merge the Integration Contract v1 backend infrastructure first."
-            ) from exc
+    """Register Blue through the shared backend runner registry."""
+    from backend.services.agent_registry import register_agent_runner
 
-    register_agent_runner(AGENT_NAME, run)
+    register_agent_runner("blue", _RegisteredBlueAdapter())
+
+
+class _RegisteredBlueAdapter:
+    async def run(self, target, config, emit_event, context):
+        return await run(target, config, emit_event, context)

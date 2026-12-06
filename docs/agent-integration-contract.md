@@ -129,12 +129,12 @@ The LangGraph coordinator performs:
 
 Each assessment owns child agent runs. `assessment_id` ties run records and event envelopes together while `run_id` remains the stable key for an individual run. Existing per-agent `/agent-runs` APIs remain supported for isolated agent execution.
 
-`assessment_id` is created by the backend before child runs are queued. The backend assigns the same value to every child run, event, and telemetry session in that workflow. Adapters must propagate the supplied value when referring to assessment-scoped records but must never create or replace it. Standalone `POST /api/v1/agent-runs` executions have `assessment_id: null`, no telemetry session, and empty `prior_results`. `prior_results` is keyed by agent name and contains `{ "status": "completed", "result": <AgentRunResult v1> }` for successful runs. Purple receives Red and Blue entries only after both completed. The assessment's final `results` is keyed by selected agent and contains each child's `{status, result}` or `{status, error}` outcome.
+`assessment_id` is created by the backend before child runs are queued. The backend assigns the same value to every child run, event, and telemetry session in that workflow. Adapters must propagate the supplied value when referring to assessment-scoped records but must never create or replace it. Standalone `POST /api/v1/agent-runs` executions have `assessment_id: null`, no telemetry session, and empty `prior_results`; only agents that support standalone execution may use this route. Blue and Purple are assessment-only and return HTTP 409 from the standalone route. `prior_results` is keyed by agent name and contains `{ "status": "completed", "result": <AgentRunResult v1> }` for successful runs. Purple receives Red and Blue entries only after both completed. The assessment's final `results` is keyed by selected agent and contains each child's `{status, result}` or `{status, error}` outcome.
 
 ## Backend API
 
-- `GET /api/v1/agents` reports available registered adapters.
-- `POST /api/v1/agent-runs` starts one agent run; `target_profile` is optional and defaults to `application`.
+- `GET /api/v1/agents` reports registered adapters, `assessment_only` agent kinds, and whether Twin telemetry is available.
+- `POST /api/v1/agent-runs` starts a standalone-capable agent run; `target_profile` is optional and defaults to `application`. Blue/Purple require assessments and return 409 here.
 - `GET /api/v1/agent-runs` lists persisted runs, optionally filtered by application and agent.
 - `GET /api/v1/agent-runs/{run_id}` returns status and final result.
 - `GET /api/v1/agent-runs/{run_id}/events` returns persisted run events.
@@ -157,4 +157,4 @@ The UI launches assessments through the assessment API, subscribes to the assess
 
 ## Current integration status
 
-The shared assessment schema, SQLite persistence, backend target resolver, host and Docker-network service URLs, LangGraph coordinator, telemetry-provider protocol, assessment HTTP/WebSocket APIs, frontend API client/UI entry point, and optional adapter startup loader are implemented. Red/Blue/Purple registration modules, the concrete Twin telemetry provider, and container-worker dispatch are still integration work. Snapshot/rollback, health probes, and external/local connector integration are separate Digital Twin infrastructure work.
+The shared assessment schema, SQLite persistence, backend target resolver, host and Docker-network service URLs, LangGraph coordinator, telemetry-provider protocol, assessment HTTP/WebSocket APIs, frontend API client/UI entry point, and optional adapter startup loader are implemented. The Blue adapter and registration module are integrated. Red/Purple adapters, the concrete Twin telemetry provider, and container-worker dispatch are still integration work. Blue's single-agent page is informational; Blue can run only inside an assessment. Snapshot/rollback, health probes, and external/local connector integration are separate Digital Twin infrastructure work.
