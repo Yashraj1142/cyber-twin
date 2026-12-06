@@ -235,7 +235,7 @@ function ProjectOverview() {
                         </div>
 
                         <Link
-                            to="/digital-twin/main"
+                            to="/digital-twins"
                             className="icon-text-button"
                         >
                             Open Twin

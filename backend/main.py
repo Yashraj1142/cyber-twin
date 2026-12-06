@@ -2,6 +2,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.api.v1.router import router as api_router
+from backend.api.v1.agent_runs import router as agent_runs_router
+from backend.api.v1.agent_runs import websocket_router as agent_websocket_router
 
 app = FastAPI(title="CYBER-TWIN API", version="0.1.0")
 
@@ -14,6 +16,8 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix="/api/v1")
+app.include_router(agent_runs_router, prefix="/api/v1")
+app.include_router(agent_websocket_router)
 
 
 @app.get("/health")
