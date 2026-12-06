@@ -2,23 +2,31 @@ import asyncio
 
 from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 
-from backend.schemas.agent_runs import AgentRunCreate
+from backend.schemas.agent_runs import AgentRunCreate, AssessmentCreate
 from backend.services import agent_run_store
 from backend.services.agent_orchestrator import AgentRunOrchestrator
 from backend.services.agent_registry import available_agents, get_agent_runner
+from backend.services.assessment_orchestrator import AssessmentOrchestrator
+from backend.services.telemetry_registry import telemetry_available
 from backend.services.target_resolver import resolve_digital_twin
 
 router = APIRouter()
 websocket_router = APIRouter()
 _subscribers: dict[str, set[asyncio.Queue]] = {}
+_assessment_subscribers: dict[str, set[asyncio.Queue]] = {}
 
 
 async def _publish_event(event):
     for queue in tuple(_subscribers.get(event["run_id"], ())):
         await queue.put(event)
+    assessment_id = event.get("assessment_id")
+    if assessment_id:
+        for queue in tuple(_assessment_subscribers.get(assessment_id, ())):
+            await queue.put(event)
 
 
 orchestrator = AgentRunOrchestrator(_publish_event)
+assessment_orchestrator = AssessmentOrchestrator(_publish_event)
 
 
 @router.get("/agents")
@@ -45,15 +53,63 @@ async def start_agent_run(request: AgentRunCreate):
             status_code=503,
             detail=f"The {request.agent.value} agent adapter is not registered yet",
         )
-    target = resolve_digital_twin(request.application_id)
+    target = resolve_digital_twin(request.application_id, request.target_profile)
     run = agent_run_store.create_run(
         application_id=target.application_id,
         twin_id=target.twin_id,
         agent=request.agent.value,
         config=request.config,
+        target_profile=target.target_profile.value,
     )
     orchestrator.start(run, target, runner)
     return run
+
+
+@router.post("/assessments", status_code=202)
+async def start_assessment(request: AssessmentCreate):
+    missing = [agent.value for agent in request.agents if get_agent_runner(agent.value) is None]
+    if missing:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Agent adapters are not registered: {', '.join(missing)}",
+        )
+    if any(agent.value == "blue" for agent in request.agents) and not telemetry_available():
+        raise HTTPException(status_code=503, detail="Twin telemetry provider is not registered")
+
+    target = resolve_digital_twin(request.application_id, request.target_profile)
+    configs = {agent.value: request.config.get(agent.value, {}) for agent in request.agents}
+    assessment = agent_run_store.create_assessment(
+        application_id=target.application_id,
+        twin_id=target.twin_id,
+        target_profile=target.target_profile.value,
+        agents=[agent.value for agent in request.agents],
+        configs=configs,
+    )
+    assessment_orchestrator.start(assessment, target, configs)
+    return assessment
+
+
+@router.get("/assessments")
+def list_assessments(
+    application_id: str | None = Query(default=None, min_length=12, max_length=12),
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    return agent_run_store.list_assessments(application_id=application_id, limit=limit)
+
+
+@router.get("/assessments/{assessment_id}")
+def get_assessment(assessment_id: str):
+    assessment = agent_run_store.get_assessment(assessment_id)
+    if assessment is None:
+        raise HTTPException(status_code=404, detail="Assessment not found")
+    return assessment
+
+
+@router.get("/assessments/{assessment_id}/events")
+def get_assessment_events(assessment_id: str, limit: int = Query(default=5000, ge=1, le=10000)):
+    if agent_run_store.get_assessment(assessment_id) is None:
+        raise HTTPException(status_code=404, detail="Assessment not found")
+    return {"assessment_id": assessment_id, "events": agent_run_store.list_assessment_events(assessment_id, limit=limit)}
 
 
 @router.get("/agent-runs")
@@ -107,3 +163,38 @@ async def stream_agent_run(websocket: WebSocket, run_id: str):
         _subscribers.get(run_id, set()).discard(queue)
         if not _subscribers.get(run_id):
             _subscribers.pop(run_id, None)
+
+
+@websocket_router.websocket("/ws/assessments/{assessment_id}")
+async def stream_assessment(websocket: WebSocket, assessment_id: str):
+    assessment = agent_run_store.get_assessment(assessment_id)
+    if assessment is None:
+        await websocket.close(code=4404)
+        return
+    queue: asyncio.Queue = asyncio.Queue()
+    _assessment_subscribers.setdefault(assessment_id, set()).add(queue)
+    await websocket.accept()
+    terminal = {"completed", "partial", "failed"}
+    try:
+        for event in agent_run_store.list_assessment_events(assessment_id):
+            await websocket.send_json(event)
+        assessment = agent_run_store.get_assessment(assessment_id)
+        if assessment["status"] in terminal:
+            await websocket.send_json({"event_type": "assessment.completed", "assessment": assessment})
+            return
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=1.0)
+                await websocket.send_json(event)
+            except asyncio.TimeoutError:
+                pass
+            assessment = agent_run_store.get_assessment(assessment_id)
+            if assessment and assessment["status"] in terminal:
+                await websocket.send_json({"event_type": "assessment.completed", "assessment": assessment})
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        _assessment_subscribers.get(assessment_id, set()).discard(queue)
+        if not _assessment_subscribers.get(assessment_id):
+            _assessment_subscribers.pop(assessment_id, None)

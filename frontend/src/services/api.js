@@ -42,12 +42,52 @@ export function listAgentEvents(filters = {}) {
     return request(`/api/v1/events${query.size ? `?${query}` : ""}`);
 }
 
-export function createAgentRun({ applicationId, agent, config = {} }) {
+export function createAgentRun({ applicationId, agent, targetProfile = "application", config = {} }) {
     return request("/api/v1/agent-runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ application_id: applicationId, agent, config }),
+        body: JSON.stringify({ application_id: applicationId, agent, target_profile: targetProfile, config }),
     });
+}
+
+export function listAssessments(filters = {}) {
+    const query = new URLSearchParams();
+    if (filters.applicationId) query.set("application_id", filters.applicationId);
+    if (filters.limit) query.set("limit", String(filters.limit));
+    return request(`/api/v1/assessments${query.size ? `?${query}` : ""}`);
+}
+
+export function createAssessment({ applicationId, targetProfile = "demo", agents = ["red", "blue", "purple"], config = {} }) {
+    return request("/api/v1/assessments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ application_id: applicationId, target_profile: targetProfile, agents, config }),
+    });
+}
+
+export function getAssessment(assessmentId) {
+    return request(`/api/v1/assessments/${encodeURIComponent(assessmentId)}`);
+}
+
+export function getAssessmentEvents(assessmentId) {
+    return request(`/api/v1/assessments/${encodeURIComponent(assessmentId)}/events`);
+}
+
+export function streamAssessment(assessmentId, { onEvent, onClose, onError }) {
+    const socketUrl = new URL(API_BASE);
+    socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
+    socketUrl.pathname = `/ws/assessments/${encodeURIComponent(assessmentId)}`;
+    const socket = new WebSocket(socketUrl);
+    socket.onmessage = (message) => {
+        try {
+            onEvent?.(JSON.parse(message.data));
+        } catch {
+            onError?.(new Error("The assessment stream returned an invalid event"));
+        }
+    };
+    socket.onerror = () => onError?.(new Error("Could not connect to the assessment event stream"));
+    socket.onclose = () => onClose?.();
+    return socket;
 }
 
 export function getAgentRun(runId) {

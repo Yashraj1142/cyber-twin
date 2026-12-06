@@ -1,50 +1,160 @@
 # Agent Integration Contract
 
-This document defines the API boundary between the CYBER-TWIN backend/UI and the independently developed Red, Blue, and Purple agent modules. Agent algorithms remain owned by their feature branches.
+This document defines the integration boundary between the CYBER-TWIN backend/UI and independently developed Red, Blue, and Purple modules. Agent algorithms and their internal planners, policies, and tools remain owned by their feature branches. The backend owns target resolution, lifecycle, assessment correlation, persistence, and UI event delivery.
 
 ## Runner adapter
 
-Each merged agent branch should provide a small backend adapter implementing:
+Each merged agent branch contributes `backend/agent_adapters/{red,blue,purple}.py` with a `register()` function. The backend startup loader imports each present module and calls that function; `register()` adds the adapter through `register_agent_runner(agent_name, adapter)`. The Twin infrastructure integration contributes `backend/agent_adapters/twin_telemetry.py` and registers its provider through `register_telemetry_provider(provider)`. Missing modules are reported as not yet merged, and import/registration failures are logged without hiding them.
+
+Each thin runner adapter translates its branch-specific interface into this shared contract:
 
 ```python
-async def run(target: DigitalTwinTarget, config: dict, emit_event) -> dict:
+async def run(
+    target: DigitalTwinTarget,
+    config: dict,
+    emit_event,
+    context: AgentRunContext,
+) -> dict:
     ...
 ```
 
-Register the adapter during backend startup:
+`target` is backend-resolved and includes `application_id`, `twin_id`, `target_profile`, `base_url`, `service_url`, `application_url`, optional `demo_url`, `network_name`, and `scope`. `base_url` is the loopback reverse-proxy address reachable from the backend host. `service_url` is the Docker DNS address for the selected app/demo service and is reachable only by a trusted worker attached to `network_name`. The request body must never override a URL, port, container name, or network.
 
-```python
-register_agent_runner("red", red_adapter)
-register_agent_runner("blue", blue_adapter)
-register_agent_runner("purple", purple_adapter)
+`context` carries `run_id`, optional `assessment_id`, `agent`, optional `telemetry_session`, and `prior_results`. Red and Blue may execute concurrently. Blue consumes Twin telemetry through the registered telemetry session; it must not depend on Red-specific internal event labels. Purple receives the completed Red and Blue result objects through `prior_results` and runs only after both succeeded.
+
+Adapters call `emit_event(event_type, message, data)` with JSON-serializable data. The backend adds event/run/assessment IDs, agent, and UTC time, persists the event, and broadcasts it. Use namespaced types such as `red.step.completed`, `blue.alert.created`, and `purple.gap.identified`. Keep UI-readable text in `message` and structured evidence in `data`.
+
+Every adapter returns the common v1 result envelope:
+
+```json
+{
+  "schema_version": "1.0",
+  "summary": "Short execution summary",
+  "findings": [
+    {
+      "finding_id": "stable-agent-local-id",
+      "kind": "alert",
+      "title": "Suspicious login burst",
+      "description": "...",
+      "severity": "info|low|medium|high|critical|unknown",
+      "status": "observed|confirmed|mitigated|false_positive|informational",
+      "confidence": 0.0,
+      "evidence": [{"telemetry_event_id": "...", "...": "..."}],
+      "metadata": {"...": "..."}
+    }
+  ],
+  "metrics": {"events_observed": 0},
+  "data": {}
+}
 ```
 
-The adapter translates its branch-specific interface into this contract. It must use the supplied target and emit serializable event data; it must not accept a browser-provided URL.
+`findings` and `metrics` default to empty collections; `summary` is required. Severity is an observation assessment, not execution status. A completed run can have zero findings. Keep agent-specific details under `data`; do not add top-level fields. For Blue, `data` v1 uses `alerts`, `incidents`, `risk_assessment`, and `simulated_responses`:
 
-## Target scope
+```json
+{
+  "alerts": [{"alert_id": "...", "title": "...", "description": "...", "severity": "high", "confidence": 0.9, "status": "open", "telemetry_event_ids": ["..."]}],
+  "incidents": [{"incident_id": "...", "title": "...", "severity": "high", "status": "open", "alert_ids": ["..."]}],
+  "risk_assessment": {"score": 75, "level": "high", "rationale": "...", "alert_ids": ["..."], "incident_ids": ["..."]},
+  "simulated_responses": [{"response_id": "...", "action": "...", "status": "simulated", "rationale": "...", "incident_ids": ["..."]}]
+}
+```
 
-`POST /api/v1/agent-runs` accepts an `application_id`, agent name, and optional agent-specific configuration. The backend resolves the application record and creates `DigitalTwinTarget` with the stored Twin ID, target URL, and private Docker network name. Runs are rejected unless the uploaded application is built and running. Do not add a request field that overrides the resolved host, port, or network.
+Every alert that represents a security finding also appears in the common `findings` array with corresponding evidence. Incidents group alert IDs; the risk object summarizes the assessment. Response status is `proposed`, `simulated`, `blocked`, or `failed`. Responses are records of simulation only; they must not perform destructive changes to the Twin. Suggested event types are `blue.alert.created`, `blue.incident.created`, `blue.incident.updated`, `blue.risk.assessed`, and `blue.response.simulated`.
 
-## Event envelope
+For Blue's `data` v1 extension, alert status is `open`, `resolved`, `suppressed`, or `false_positive`; incident status is `open`, `investigating`, `contained`, `resolved`, or `closed`; risk level is `info`, `low`, `medium`, `high`, `critical`, or `unknown`. Adapters map internal Blue enums to these values.
 
-Adapters call `emit_event(event_type, message, data)` with JSON-serializable `data`. The backend adds the run ID, agent, event ID, and UTC timestamp, stores the event in SQLite, and broadcasts it. Keep `event_type` namespaced, for example `red.step.completed`, `blue.alert.created`, `blue.incident.created`, or `purple.gap.identified`. Put evidence and identifiers in `data`; keep `message` suitable for a UI timeline.
+## Agent event envelope
+
+The backend persists and broadcasts this shape (IDs and timestamp are backend-assigned):
+
+```json
+{
+  "event_id": "...",
+  "assessment_id": "... or null for a standalone run",
+  "run_id": "...",
+  "application_id": "...",
+  "twin_id": "...",
+  "agent": "red|blue|purple",
+  "event_type": "blue.alert.created",
+  "occurred_at": "UTC ISO-8601 timestamp",
+  "message": "A login burst was detected",
+  "data": {"alert_id": "...", "severity": "high"}
+}
+```
+
+Agents provide only `event_type`, `message`, and JSON-serializable `data` to `emit_event`. Agent event types are namespaced and stable IDs for findings/alerts/incidents belong in `data`. System lifecycle types are `run.started`, `run.completed`, and `run.failed`. Event streams can contain intermediate records; the final result envelope is authoritative for the run summary.
+
+## Twin telemetry provider
+
+The Digital Twin infrastructure registers a provider implementing:
+
+```python
+async def start_session(target: DigitalTwinTarget, assessment_id: str) -> TelemetrySession:
+    ...
+
+class TelemetrySession(Protocol):
+    def events(self) -> AsyncIterator[TwinTelemetryEvent]: ...
+    async def close(self) -> None: ...
+```
+
+`TwinTelemetryEvent` has this v1 shape:
+
+```json
+{
+  "telemetry_event_id": "provider-stable-id",
+  "assessment_id": "parent-assessment-id",
+  "application_id": "12 lowercase hex characters",
+  "twin_id": "backend Twin ID",
+  "occurred_at": "UTC ISO-8601 timestamp",
+  "event_type": "http.request",
+  "source": "proxy|application|container|network|...",
+  "resource": "optional service/path/resource identifier",
+  "attributes": {"method": "POST", "status_code": 401}
+}
+```
+
+The provider scopes every event to the requested assessment/application/Twin and supplies a unique ID and timezone-aware timestamp. Delivery order is best-effort; consumers deduplicate by `telemetry_event_id` and use `occurred_at` for event time. No replay or lossless backfill guarantee is made by v1. `events()` is a single-consumer async stream. `close()` must cause iteration to end promptly. The session is passed only to Blue. The concrete telemetry source/transport remains the Twin infrastructure implementation's responsibility; `/api/v1/events` is not the telemetry source. The coordinator starts the session before Red and Blue, awaits Red completion, closes the session to signal the end of the capture window, then awaits Blue draining the stream.
+
+## Assessment lifecycle
+
+`POST /api/v1/assessments` accepts `application_id`, `target_profile` (`application` or `demo`), selected `agents`, and per-agent `config`. Blue requires Red in the same assessment so the observation window has a defined end; Purple requires both Red and Blue. The backend verifies requested adapters and, when Blue is selected, a telemetry provider are registered before creating an assessment.
+
+The LangGraph coordinator performs:
+
+1. Start Twin telemetry when Blue is selected.
+2. Run Red and Blue concurrently.
+3. When Red finishes, close the telemetry session; Blue drains the ended stream and returns.
+4. Run Purple with the completed Red and Blue results, or mark Purple failed when either prerequisite failed.
+5. Persist `completed`, `partial`, or `failed` assessment state and each child run result.
+
+Each assessment owns child agent runs. `assessment_id` ties run records and event envelopes together while `run_id` remains the stable key for an individual run. Existing per-agent `/agent-runs` APIs remain supported for isolated agent execution.
+
+`assessment_id` is created by the backend before child runs are queued. The backend assigns the same value to every child run, event, and telemetry session in that workflow. Adapters must propagate the supplied value when referring to assessment-scoped records but must never create or replace it. Standalone `POST /api/v1/agent-runs` executions have `assessment_id: null`, no telemetry session, and empty `prior_results`. `prior_results` is keyed by agent name and contains `{ "status": "completed", "result": <AgentRunResult v1> }` for successful runs. Purple receives Red and Blue entries only after both completed. The assessment's final `results` is keyed by selected agent and contains each child's `{status, result}` or `{status, error}` outcome.
 
 ## Backend API
 
-- `GET /api/v1/agents` lists supported and registered agents.
-- `POST /api/v1/agent-runs` starts a run for a running uploaded application.
+- `GET /api/v1/agents` reports available registered adapters.
+- `POST /api/v1/agent-runs` starts one agent run; `target_profile` is optional and defaults to `application`.
 - `GET /api/v1/agent-runs` lists persisted runs, optionally filtered by application and agent.
 - `GET /api/v1/agent-runs/{run_id}` returns status and final result.
-- `GET /api/v1/agent-runs/{run_id}/events` returns persisted event history.
+- `GET /api/v1/agent-runs/{run_id}/events` returns persisted run events.
+- `WS /ws/agent-runs/{run_id}` streams one run's event envelopes.
+- `POST /api/v1/assessments` starts a correlated multi-agent workflow (202 Accepted).
+- `GET /api/v1/assessments` and `GET /api/v1/assessments/{assessment_id}` return assessment records.
+- `GET /api/v1/assessments/{assessment_id}/events` returns merged child-run events.
+- `WS /ws/assessments/{assessment_id}` streams merged child-run events and terminal assessment state.
 - `GET /api/v1/events` returns recent persisted events, optionally filtered by application and agent.
-- `WS /ws/agent-runs/{run_id}` streams the same typed event envelopes for live UI updates.
 
-Application upload and lifecycle routes remain under `/api/v1/applications`. Agent runs refer to these records by ID; the API owns target resolution.
+Application upload and lifecycle routes remain under `/api/v1/applications`. Runs refer to application records by ID; the API owns target resolution.
+
+## Target profiles and execution placement
+
+`application` resolves to the uploaded app. `demo` resolves to the optional demo service. The backend now supplies both the host proxy URL and the internal service URL. Agent adapters executing inside the backend host can reach the proxy URL, while containerized adapters must be attached to the target's private Docker network and use `service_url`. A Docker DNS name is not reachable from a normal host process. The runner registry currently executes adapters inside the backend process, so a future worker/container dispatch layer is required before `service_url` can be used by those adapters; do not silently pass a container-only URL to an in-process adapter. Red's current executor only accepts localhost/127.0.0.1 or the demo container DNS name on port 3000 and does not accept the host proxy's dynamic port/path. The Red adapter owner and integration owner must agree how the existing executor receives the resolved target before claiming end-to-end Red execution.
 
 ## Frontend behavior
 
-The UI should display only API-returned runs, events, and findings. An unregistered adapter is shown as unavailable; an empty result is shown as empty. The frontend must not synthesize attack progress, findings, incident counts, or success metrics.
+The UI launches assessments through the assessment API, subscribes to the assessment WebSocket, and displays only persisted API events/results. It must not synthesize attack progress, findings, telemetry, incident counts, or success metrics. A missing adapter or telemetry provider is reported as unavailable by the backend.
 
 ## Current integration status
 
-The schemas, SQLite run/event store, target resolver, adapter registry, run coordinator, and API routes are in place. No agent adapters are registered on current `develop`; `/api/v1/agents` therefore reports an empty available list until feature branches are merged and wired during backend startup. Container health probes, snapshots/rollback, and external/local connector integration are separate Digital Twin infrastructure work.
+The shared assessment schema, SQLite persistence, backend target resolver, host and Docker-network service URLs, LangGraph coordinator, telemetry-provider protocol, assessment HTTP/WebSocket APIs, frontend API client/UI entry point, and optional adapter startup loader are implemented. Red/Blue/Purple registration modules, the concrete Twin telemetry provider, and container-worker dispatch are still integration work. Snapshot/rollback, health probes, and external/local connector integration are separate Digital Twin infrastructure work.

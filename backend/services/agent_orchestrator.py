@@ -2,7 +2,7 @@
 
 import asyncio
 
-from backend.schemas.agent_runs import AgentEvent
+from backend.schemas.agent_runs import AgentEvent, AgentRunContext, AgentRunResult
 from backend.services import agent_run_store
 
 
@@ -12,34 +12,73 @@ class AgentRunOrchestrator:
         self._tasks: dict[str, asyncio.Task] = {}
 
     def start(self, run, target, runner):
-        task = asyncio.create_task(self._execute(run, target, runner))
+        task = asyncio.create_task(self.execute(run, target, runner))
         self._tasks[run["id"]] = task
         task.add_done_callback(lambda _task: self._tasks.pop(run["id"], None))
 
-    async def _execute(self, run, target, runner):
+    async def execute(
+        self,
+        run,
+        target,
+        runner,
+        *,
+        context=None,
+        telemetry_session=None,
+        prior_results=None,
+    ):
         run_id = run["id"]
         agent = run["agent"]
         agent_run_store.update_run(run_id, status="running")
-        await self._emit(run_id, agent, "run.started", f"{agent.title()} Agent run started.", {
+        assessment_id = run.get("assessment_id")
+        await self._emit(run, assessment_id, agent, "run.started", f"{agent.title()} Agent run started.", {
             "application_id": run["application_id"], "twin_id": run["twin_id"],
         })
 
         async def emit_agent_event(event_type, message, data=None):
-            await self._emit(run_id, agent, event_type, message, data or {})
+            await self._emit(run, assessment_id, agent, event_type, message, data or {})
 
         try:
-            result = await runner.run(target, run["config"], emit_agent_event)
-            result = result if isinstance(result, dict) else {"summary": str(result or "")}
+            context = context or AgentRunContext(
+                run_id=run_id,
+                assessment_id=assessment_id,
+                agent=agent,
+                telemetry_session=telemetry_session,
+                prior_results=prior_results or {},
+            )
+            result = await runner.run(target, run["config"], emit_agent_event, context)
+            if not isinstance(result, dict):
+                result = {"summary": str(result or "")}
+            result = AgentRunResult.model_validate(result).model_dump(mode="json")
             agent_run_store.update_run(run_id, status="completed", result=result)
-            await self._emit(run_id, agent, "run.completed", f"{agent.title()} Agent run completed.", result)
+            await self._emit(run, assessment_id, agent, "run.completed", f"{agent.title()} Agent run completed.", result)
+            return {"status": "completed", "result": result}
         except Exception as exc:
             error = str(exc)[:2000]
             agent_run_store.update_run(run_id, status="failed", error=error)
-            await self._emit(run_id, agent, "run.failed", f"{agent.title()} Agent run failed.", {"error": error})
+            await self._emit(run, assessment_id, agent, "run.failed", f"{agent.title()} Agent run failed.", {"error": error})
+            return {"status": "failed", "error": error}
 
-    async def _emit(self, run_id, agent, event_type, message, data):
+    async def fail(self, run, error):
+        run_id = run["id"]
+        agent = run["agent"]
+        message = str(error)[:2000]
+        agent_run_store.update_run(run_id, status="failed", error=message)
+        await self._emit(
+            run,
+            run.get("assessment_id"),
+            agent,
+            "run.failed",
+            f"{agent.title()} Agent run failed.",
+            {"error": message},
+        )
+        return {"status": "failed", "error": message}
+
+    async def _emit(self, run, assessment_id, agent, event_type, message, data):
         event = AgentEvent(
-            run_id=run_id,
+            run_id=run["id"],
+            assessment_id=assessment_id,
+            application_id=run["application_id"],
+            twin_id=run["twin_id"],
             agent=agent,
             event_type=event_type,
             message=message,

@@ -1,32 +1,38 @@
-import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Play, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, AlertTriangle, Play, RefreshCw } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 
-import { createAgentRun, listAgents, listAgentRuns, listApplications } from "../../services/api";
+import { createAgentRun, createAssessment, getAssessmentEvents, listAgents, listAgentRuns, listApplications, listAssessments, streamAssessment } from "../../services/api";
 import RecordId from "../../components/ui/RecordId";
 import SelectField from "../../components/ui/SelectField";
 import StatusBadge from "../../components/ui/StatusBadge";
 
 function Simulations() {
     const [runs, setRuns] = useState([]);
+    const [assessments, setAssessments] = useState([]);
     const [applications, setApplications] = useState([]);
     const [availableAgents, setAvailableAgents] = useState([]);
     const [agent, setAgent] = useState("red");
+    const [targetProfile, setTargetProfile] = useState("demo");
     const [applicationId, setApplicationId] = useState("");
     const [loading, setLoading] = useState(true);
     const [starting, setStarting] = useState(false);
     const [error, setError] = useState("");
+    const [activeAssessment, setActiveAssessment] = useState(null);
+    const [assessmentEvents, setAssessmentEvents] = useState([]);
+    const assessmentSocket = useRef(null);
     const navigate = useNavigate();
     const selectedApplication = applications.find((item) => item.id === applicationId);
 
     const refresh = useCallback(async () => {
-        const [runRecords, appRecords, registry] = await Promise.all([
-            listAgentRuns({ limit: 200 }), listApplications(), listAgents(),
+        const [runRecords, appRecords, registry, assessmentRecords] = await Promise.all([
+            listAgentRuns({ limit: 200 }), listApplications(), listAgents(), listAssessments({ limit: 100 }),
         ]);
         setRuns(runRecords);
         const readyApps = appRecords.filter((item) => item.status === "running" && item.build_status === "ready");
         setApplications(readyApps);
         setAvailableAgents(registry.available || []);
+        setAssessments(assessmentRecords);
         setApplicationId((current) => readyApps.some((item) => item.id === current) ? current : readyApps[0]?.id || "");
     }, []);
 
@@ -35,7 +41,7 @@ function Simulations() {
         refresh().catch((requestError) => mounted && setError(requestError.message))
             .finally(() => mounted && setLoading(false));
         const timer = window.setInterval(() => refresh().catch((requestError) => setError(requestError.message)), 5000);
-        return () => { mounted = false; window.clearInterval(timer); };
+        return () => { mounted = false; window.clearInterval(timer); assessmentSocket.current?.close(); };
     }, [refresh]);
 
     async function launchRun(event) {
@@ -43,13 +49,72 @@ function Simulations() {
         setError("");
         setStarting(true);
         try {
-            const run = await createAgentRun({ applicationId, agent });
+            const run = await createAgentRun({ applicationId, agent, targetProfile: agent === "red" ? targetProfile : "application" });
             await refresh();
             navigate(`/simulations/${run.id}`);
         } catch (requestError) {
             setError(requestError.message);
         } finally {
             setStarting(false);
+        }
+    }
+
+    async function launchAssessment(event) {
+        event.preventDefault();
+        setError("");
+        setStarting(true);
+        assessmentSocket.current?.close();
+        setAssessmentEvents([]);
+        try {
+            const assessment = await createAssessment({ applicationId, targetProfile });
+            setActiveAssessment(assessment);
+            assessmentSocket.current = streamAssessment(assessment.id, {
+                onEvent: (message) => {
+                    if (message.event_type === "assessment.completed") {
+                        setActiveAssessment(message.assessment);
+                        return;
+                    }
+                    if (message.event_type === "run.started") {
+                        setActiveAssessment((current) => current && { ...current, status: "running" });
+                    }
+                    setAssessmentEvents((current) => current.some((item) => item.event_id === message.event_id)
+                        ? current : [...current, message]);
+                },
+                onError: (streamError) => setError(streamError.message),
+                onClose: () => setStarting(false),
+            });
+            await refresh();
+        } catch (requestError) {
+            setError(requestError.message);
+            setStarting(false);
+        }
+    }
+
+    async function openAssessment(assessment) {
+        setError("");
+        assessmentSocket.current?.close();
+        try {
+            const history = await getAssessmentEvents(assessment.id);
+            setActiveAssessment(assessment);
+            setAssessmentEvents(history.events);
+            if (["queued", "running"].includes(assessment.status)) {
+                assessmentSocket.current = streamAssessment(assessment.id, {
+                    onEvent: (message) => {
+                        if (message.event_type === "assessment.completed") {
+                            setActiveAssessment(message.assessment);
+                            return;
+                        }
+                        if (message.event_type === "run.started") {
+                            setActiveAssessment((current) => current && { ...current, status: "running" });
+                        }
+                        setAssessmentEvents((current) => current.some((item) => item.event_id === message.event_id)
+                            ? current : [...current, message]);
+                    },
+                    onError: (streamError) => setError(streamError.message),
+                });
+            }
+        } catch (requestError) {
+            setError(requestError.message);
         }
     }
 
@@ -67,15 +132,41 @@ function Simulations() {
                     {applications.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </SelectField>
                 {selectedApplication && <RecordId label="Application" value={selectedApplication.id} />}
-                <SelectField id="run-agent" label="Agent" value={agent} onChange={(event) => setAgent(event.target.value)}>
+                <SelectField id="run-agent" label="Agent" value={agent} onChange={(event) => {
+                    const selectedAgent = event.target.value;
+                    setAgent(selectedAgent);
+                    setTargetProfile(selectedAgent === "red" ? "demo" : "application");
+                }}>
                     {["red", "blue", "purple"].map((name) => <option key={name} value={name} disabled={!availableAgents.includes(name)}>{name.toUpperCase()}{availableAgents.includes(name) ? "" : " · not registered"}</option>)}
+                </SelectField>
+                <SelectField id="single-run-target-profile" label="Target profile" value={agent === "red" ? targetProfile : "application"} onChange={(event) => setTargetProfile(event.target.value)}>
+                    {agent === "red" ? <>
+                        <option value="demo" disabled={!selectedApplication?.demo_url}>Demo login service</option>
+                        <option value="application" disabled>Uploaded app · Red adapter support pending</option>
+                    </> : <option value="application">Uploaded application</option>}
                 </SelectField>
                 {!loading && !applications.length && <p>No running Docker Twins found.</p>}
                 {!loading && !availableAgents.length && <p>Agent adapters are not registered in this develop checkout yet. Runs will become launchable when their branches are integrated.</p>}
                 {error && <p role="alert" className="onboarding-error"><AlertTriangle size={14} /> {error}</p>}
-                <button className="primary-button" disabled={!applicationId || !availableAgents.includes(agent) || starting}>
+                <button className="primary-button" disabled={!applicationId || (agent === "red" && targetProfile === "demo" && !selectedApplication?.demo_url) || !availableAgents.includes(agent) || starting}>
                     <Play size={14} /> {starting ? "Starting…" : "Start run"}
                 </button>
+            </form>
+
+            <form className="panel" onSubmit={launchAssessment} style={{ padding: 24, marginBottom: 18 }}>
+                <div className="section-header"><div><span className="section-eyebrow">COORDINATED WORKFLOW</span><h2>Start Red + Blue + Purple assessment</h2></div><Activity size={16} /></div>
+                <p>Red exercises the selected Twin while Blue observes Twin telemetry. Purple correlates their completed results.</p>
+                <SelectField id="assessment-target-profile" label="Target profile" value={targetProfile} onChange={(event) => setTargetProfile(event.target.value)}>
+                    <option value="demo" disabled={!selectedApplication?.demo_url}>Demo service (login page)</option>
+                    <option value="application" disabled>Uploaded app · Red adapter support pending</option>
+                </SelectField>
+                {!loading && !["red", "blue", "purple"].every((name) => availableAgents.includes(name)) && <p>All three agent adapters must be registered before a coordinated assessment can start.</p>}
+                <button className="primary-button" disabled={!applicationId || targetProfile !== "demo" || !selectedApplication?.demo_url || !["red", "blue", "purple"].every((name) => availableAgents.includes(name)) || starting}>
+                    <Play size={14} /> {starting ? "Assessment running…" : "Start coordinated assessment"}
+                </button>
+                {activeAssessment && <div className="integration-meta" style={{ marginTop: 14 }}><RecordId label="Assessment" value={activeAssessment.id} /><StatusBadge status={activeAssessment.status} /></div>}
+                {assessmentEvents.map((item) => <article className="panel" key={item.event_id} style={{ marginTop: 10, padding: 12 }}><div className="integration-meta"><time>{new Date(item.occurred_at).toLocaleTimeString()}</time><StatusBadge status={item.event_type}>{item.agent?.toUpperCase()} · {item.event_type}</StatusBadge></div><p>{item.message}</p></article>)}
+                {error && <p role="alert" className="onboarding-error"><AlertTriangle size={14} /> {error}</p>}
             </form>
 
             <section className="panel" style={{ padding: 24 }}>
@@ -85,6 +176,10 @@ function Simulations() {
                         {runs.map((run) => <tr key={run.id}><td><Link to={`/simulations/${run.id}`}><RecordId label="Run" value={run.id} /></Link></td><td>{run.agent.toUpperCase()}</td><td><RecordId label="Twin" value={run.twin_id} /></td><td><StatusBadge status={run.status} /></td><td>{new Date(run.created_at).toLocaleString()}</td></tr>)}
                     </tbody></table></div>
                 ) : <p>{loading ? "Loading runs…" : "No agent runs have been recorded."}</p>}
+            </section>
+            <section className="panel" style={{ padding: 24, marginTop: 18 }}>
+                <div className="section-header"><div><span className="section-eyebrow">ASSESSMENT HISTORY</span><h2>Correlated agent workflows</h2></div></div>
+                {assessments.length ? <div className="agent-run-history">{assessments.map((assessment) => <button className="secondary-button agent-run-history-item" key={assessment.id} onClick={() => openAssessment(assessment)}><RecordId label="Assessment" value={assessment.id} /><span className="integration-meta"><StatusBadge status={assessment.status} />{Object.keys(assessment.agent_run_ids).map((name) => name.toUpperCase()).join(" + ")} · {new Date(assessment.created_at).toLocaleString()}</span></button>)}</div> : <p>No coordinated assessments have been recorded.</p>}
             </section>
         </main>
     );

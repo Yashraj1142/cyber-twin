@@ -20,6 +20,7 @@ function AgentRunMonitor({ agent, title, description }) {
     const [runs, setRuns] = useState([]);
     const [availableAgents, setAvailableAgents] = useState([]);
     const [applicationId, setApplicationId] = useState(() => new URLSearchParams(window.location.search).get("application_id") || "");
+    const [targetProfile, setTargetProfile] = useState(agent === "red" ? "demo" : "application");
     const [activeRun, setActiveRun] = useState(null);
     const [events, setEvents] = useState([]);
     const [error, setError] = useState("");
@@ -84,7 +85,7 @@ function AgentRunMonitor({ agent, title, description }) {
         setStarting(true);
         socketRef.current?.close();
         try {
-            const run = await createAgentRun({ applicationId, agent });
+            const run = await createAgentRun({ applicationId, agent, targetProfile });
             setActiveRun(run);
             socketRef.current = streamAgentRun(run.id, {
                 onEvent: receiveEvent,
@@ -101,6 +102,7 @@ function AgentRunMonitor({ agent, title, description }) {
     const isAvailable = availableAgents.includes(agent);
     const isActive = activeRun && ["queued", "running"].includes(activeRun.status);
     const selectedApp = applications.find((item) => item.id === applicationId);
+    const selectedTargetUrl = targetProfile === "demo" ? selectedApp?.demo_url : selectedApp?.target_url;
     const findings = events.filter((event) => event.event_type.includes("finding"));
 
     return (
@@ -120,10 +122,13 @@ function AgentRunMonitor({ agent, title, description }) {
                     <option value="">Select a running Twin</option>
                     {applications.map((application) => <option key={application.id} value={application.id}>{application.name}</option>)}
                 </SelectField>
-                {selectedApp && <div className="integration-meta"><RecordId label="Application" value={selectedApp.id} />Backend-resolved target <a className="integration-endpoint" href={selectedApp.target_url} target="_blank" rel="noreferrer">{selectedApp.target_url}</a></div>}
+                {agent === "red" && <SelectField id="red-target-profile" label="Target profile" value={targetProfile} onChange={(event) => setTargetProfile(event.target.value)}>
+                    <option value="demo" disabled={!selectedApp?.demo_url}>Demo login service</option>
+                </SelectField>}
+                {selectedApp && selectedTargetUrl && <div className="integration-meta"><RecordId label="Application" value={selectedApp.id} />Backend-resolved target <a className="integration-endpoint" href={selectedTargetUrl} target="_blank" rel="noreferrer">{selectedTargetUrl}</a></div>}
                 {!loading && !applications.length && <p>No running Docker Twins found. Upload and start an application first.</p>}
                 {!loading && !isAvailable && <p>This agent branch is not registered in the backend yet. The page will show its real events after the adapter is integrated.</p>}
-                <button className="primary-button" onClick={startRun} disabled={!applicationId || !isAvailable || starting || isActive}>
+                <button className="primary-button" onClick={startRun} disabled={!applicationId || (targetProfile === "demo" && !selectedApp?.demo_url) || !isAvailable || starting || isActive}>
                     <Play size={14} /> {starting || isActive ? "Run in progress…" : `Start ${title} run`}
                 </button>
                 {error && <p role="alert" className="onboarding-error"><AlertTriangle size={14} /> {error}</p>}

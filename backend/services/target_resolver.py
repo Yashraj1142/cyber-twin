@@ -2,22 +2,42 @@
 
 from fastapi import HTTPException
 
-from backend.schemas.agent_runs import DigitalTwinTarget
+from backend.schemas.agent_runs import DigitalTwinTarget, TargetProfile
 from backend.services import application_store
 
 
-def resolve_digital_twin(application_id: str) -> DigitalTwinTarget:
+def resolve_digital_twin(
+    application_id: str,
+    target_profile: TargetProfile = TargetProfile.APPLICATION,
+) -> DigitalTwinTarget:
     application = application_store.get_application(application_id)
     if application is None:
         raise HTTPException(status_code=404, detail="Application not found")
     if application["build_status"] != "ready" or application["status"] != "running":
         raise HTTPException(status_code=409, detail="Application Twin must be built and running")
-    if not application.get("target_url") or not application.get("network_name"):
+    application_url = application.get("target_url")
+    demo_url = application.get("demo_url")
+    if not application_url or not application.get("network_name"):
         raise HTTPException(status_code=409, detail="Application has no resolved Docker Twin target")
+    if target_profile == TargetProfile.DEMO and not demo_url:
+        raise HTTPException(status_code=409, detail="This application has no isolated demo target")
+
+    selected_url = demo_url if target_profile == TargetProfile.DEMO else application_url
+    if target_profile == TargetProfile.DEMO:
+        if not application.get("demo_container_id"):
+            raise HTTPException(status_code=409, detail="Demo container is not registered for this Twin")
+        service_url = f"http://cybertwin-demo-{application_id}:3000"
+    else:
+        service_url = f"http://cybertwin-app-{application_id}:{application['app_port']}"
 
     return DigitalTwinTarget(
         application_id=application["id"],
         twin_id=application.get("twin_id") or application["id"],
-        base_url=application["target_url"],
+        target_profile=target_profile,
+        base_url=selected_url,
+        service_url=service_url,
+        application_url=application_url,
+        demo_url=demo_url,
         network_name=application["network_name"],
+        scope=f"uploaded-docker-twin:{target_profile.value}",
     )

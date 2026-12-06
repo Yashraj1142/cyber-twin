@@ -2,9 +2,17 @@
 
 from typing import Any, Protocol
 
+from backend.schemas.agent_runs import AgentRunContext, DigitalTwinTarget
+
 
 class AgentRunner(Protocol):
-    async def run(self, target: Any, config: dict, emit_event): ...
+    async def run(
+        self,
+        target: DigitalTwinTarget,
+        config: dict,
+        emit_event,
+        context: AgentRunContext,
+    ) -> dict: ...
 
 
 _runners: dict[str, AgentRunner] = {}
