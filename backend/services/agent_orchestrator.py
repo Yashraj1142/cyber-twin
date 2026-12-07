@@ -48,7 +48,10 @@ class AgentRunOrchestrator:
                 telemetry_session=telemetry_session,
                 prior_results=prior_results or {},
             )
-            if get_agent_execution_mode(agent) == "docker":
+            local_demo = getattr(target, "scope", None) == "local-demo"
+            execution_mode = get_agent_execution_mode(agent)
+
+            if execution_mode == "docker" and not local_demo:
                 if context.telemetry_session is not None:
                     raise RuntimeError(
                         "Docker-mode agents cannot receive an in-process telemetry session; "
@@ -61,6 +64,8 @@ class AgentRunOrchestrator:
                     context=context,
                     emit_event=emit_agent_event,
                 )
+            elif local_demo and agent != "red" and execution_mode == "docker":
+                raise RuntimeError("Only the Red Agent can use the local-demo execution override.")
             else:
                 result = await runner.run(target, run["config"], emit_agent_event, context)
             if not isinstance(result, dict):

@@ -159,7 +159,21 @@ class DockerProxyTelemetryProvider:
         return DockerProxyTelemetrySession(target, assessment_id, container)
 
 
+class CompositeTelemetryProvider:
+    def __init__(self):
+        from backend.services.local_telemetry import LocalTelemetryProvider
+
+        self.local_provider = LocalTelemetryProvider()
+        self.docker_provider = DockerProxyTelemetryProvider()
+
+    async def start_session(self, target: DigitalTwinTarget, assessment_id: str):
+        if getattr(target, "scope", None) == "local-demo":
+            return await self.local_provider.start_session(target, assessment_id)
+
+        return await self.docker_provider.start_session(target, assessment_id)
+
+
 def register() -> None:
     from backend.services.telemetry_registry import register_telemetry_provider
 
-    register_telemetry_provider(DockerProxyTelemetryProvider())
+    register_telemetry_provider(CompositeTelemetryProvider())

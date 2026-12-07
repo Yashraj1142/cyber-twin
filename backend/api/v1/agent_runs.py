@@ -10,6 +10,15 @@ from backend.services.assessment_orchestrator import AssessmentOrchestrator
 from backend.services.telemetry_registry import telemetry_available
 from backend.services.target_resolver import resolve_digital_twin
 
+import os
+import tempfile
+
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
+
+from agents.purple.reporting.pdf_generator import generate_purple_pdf
+
 router = APIRouter()
 websocket_router = APIRouter()
 _subscribers: dict[str, set[asyncio.Queue]] = {}
@@ -138,6 +147,45 @@ def get_agent_run(run_id: str):
         raise HTTPException(status_code=404, detail="Agent run not found")
     return run
 
+@router.get("/agent-runs/{run_id}/report.pdf")
+def download_purple_report(run_id: str):
+    run = agent_run_store.get_run(run_id)
+
+    if run is None:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+
+    if run.get("agent") != "purple":
+        raise HTTPException(status_code=400, detail="PDF reports are only available for Purple Agent runs")
+
+    if run.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Purple Agent run is not completed yet")
+
+    result = run.get("result") or {}
+    data = result.get("data") or {}
+    report = dict(data.get("report") or {})
+
+    if not report:
+        raise HTTPException(status_code=404, detail="Purple report data not found")
+
+    report["risk"] = data.get("risk_assessment", {})
+
+    temp_file = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+    pdf_path = temp_file.name
+    temp_file.close()
+
+    try:
+        generate_purple_pdf(report, pdf_path)
+    except Exception as exc:
+        if os.path.exists(pdf_path):
+            os.remove(pdf_path)
+        raise HTTPException(status_code=500, detail=f"PDF generation failed: {exc}")
+
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        filename=f"CyberTwin_Purple_Report_{run_id}.pdf",
+        background=BackgroundTask(os.remove, pdf_path),
+    )
 
 @router.get("/agent-runs/{run_id}/events")
 def get_agent_run_events(run_id: str, limit: int = Query(default=1000, ge=1, le=5000)):

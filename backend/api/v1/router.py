@@ -7,7 +7,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
-from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Body, File, Form, HTTPException, UploadFile
 
 from backend.services import application_store as store
 from backend.services.docker_manager import DockerUnavailable, TwinDockerManager
@@ -29,6 +29,7 @@ def public_application(record):
     return {key: record[key] for key in (
         "id", "name", "status", "build_id", "build_status", "build_error",
         "twin_id", "app_port", "target_url", "demo_url", "created_at", "updated_at",
+        "execution_mode", "local_port",
     )}
 
 
@@ -173,6 +174,47 @@ async def create_application(
     return public_application(store.get_application(application_id))
 
 
+
+
+@router.post("/applications/local-demo", status_code=201)
+def create_local_demo(payload: dict = Body(...)):
+    name = str(payload.get("name", "CyberTwin Local Demo")).strip()
+    if not SAFE_NAME.fullmatch(name):
+        raise HTTPException(422, "Invalid application name")
+
+    from backend.services.local_demo_manager import local_demo_manager
+
+    application_id = uuid.uuid4().hex[:12]
+    now = utc_now()
+
+    try:
+        local_demo_manager.start(application_id, application_id)
+    except OSError as exc:
+        raise HTTPException(409, f"Could not start local demo on port 3000: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(502, f"Could not start local demo: {exc}") from exc
+
+    record = {
+        "id": application_id, "name": name, "status": "running",
+        "build_id": uuid.uuid4().hex[:12], "build_status": "ready",
+        "build_error": None, "twin_id": application_id,
+        "image_tag": None, "container_id": None, "network_name": None,
+        "proxy_image_tag": None, "proxy_container_id": None, "proxy_network_name": None,
+        "demo_image_tag": None, "demo_container_id": None,
+        "demo_url": "http://127.0.0.1:3000",
+        "app_port": 3000, "target_url": "http://127.0.0.1:3000",
+        "execution_mode": "local", "local_port": 3000,
+        "created_at": now, "updated_at": now,
+    }
+
+    try:
+        store.create_application(record)
+    except Exception as exc:
+        local_demo_manager.stop(application_id)
+        raise HTTPException(500, f"Could not save local demo: {exc}") from exc
+
+    return public_application(store.get_application(application_id))
+
 @router.get("/applications")
 def list_applications():
     return [public_application(record) for record in store.list_applications()]
@@ -191,6 +233,14 @@ def stop_application(application_id: str):
     record = store.get_application(application_id)
     if not record:
         raise HTTPException(404, "Application not found")
+    if record.get("execution_mode") == "local":
+        from backend.services.local_demo_manager import local_demo_manager
+        try:
+            local_demo_manager.stop(application_id)
+        except Exception as exc:
+            raise HTTPException(502, f"Could not stop local demo: {exc}") from exc
+        store.update_application(application_id, status="stopped", updated_at=utc_now())
+        return public_application(store.get_application(application_id))
     if not record["container_id"]:
         raise HTTPException(409, "Twin container is not available")
     try:
@@ -210,6 +260,19 @@ def start_application(application_id: str):
     record = store.get_application(application_id)
     if not record:
         raise HTTPException(404, "Application not found")
+    if record.get("execution_mode") == "local":
+        from backend.services.local_demo_manager import local_demo_manager
+        try:
+            local_demo_manager.start(application_id, record["twin_id"])
+        except Exception as exc:
+            raise HTTPException(502, f"Could not start local demo: {exc}") from exc
+        port = record.get("local_port") or 3000
+        store.update_application(
+            application_id, status="running",
+            target_url=f"http://127.0.0.1:{port}",
+            updated_at=utc_now()
+        )
+        return public_application(store.get_application(application_id))
     if not record["container_id"]:
         raise HTTPException(409, "Twin container is not available")
     try:
@@ -231,7 +294,15 @@ def delete_application(application_id: str):
     record = store.get_application(application_id)
     if not record:
         raise HTTPException(404, "Application not found")
-    if record["container_id"] or record["proxy_container_id"] or record["demo_container_id"]:
+    if record.get("execution_mode") == "local":
+        from backend.services.local_demo_manager import local_demo_manager
+        try:
+            current = local_demo_manager.status()
+            if current.get("application_id") == application_id and current.get("running"):
+                local_demo_manager.stop(application_id)
+        except Exception as exc:
+            raise HTTPException(502, f"Could not stop local demo: {exc}") from exc
+    elif record["container_id"] or record["proxy_container_id"] or record["demo_container_id"]:
         try:
             TwinDockerManager().remove(
                 record["container_id"], record["network_name"], record["image_tag"],

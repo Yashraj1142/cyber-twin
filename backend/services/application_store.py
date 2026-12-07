@@ -50,6 +50,8 @@ def initialize():
                 demo_url TEXT,
                 app_port INTEGER NOT NULL,
                 target_url TEXT,
+                execution_mode TEXT NOT NULL DEFAULT 'docker',
+                local_port INTEGER,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )"""
@@ -61,6 +63,12 @@ def initialize():
         for name in ("demo_image_tag", "demo_container_id", "demo_url"):
             if name not in columns:
                 db.execute(f"ALTER TABLE applications ADD COLUMN {name} TEXT")
+        if "execution_mode" not in columns:
+            db.execute(
+                "ALTER TABLE applications ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'docker'"
+            )
+        if "local_port" not in columns:
+            db.execute("ALTER TABLE applications ADD COLUMN local_port INTEGER")
 
 
 def create_application(record):
@@ -69,12 +77,12 @@ def create_application(record):
         "twin_id", "image_tag", "container_id", "network_name",
         "proxy_image_tag", "proxy_container_id", "proxy_network_name", "app_port",
         "demo_image_tag", "demo_container_id", "demo_url",
-        "target_url", "created_at", "updated_at",
+        "target_url", "created_at", "updated_at", "execution_mode", "local_port",
     )
     with connect() as db:
         db.execute(
             f"INSERT INTO applications ({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})",
-            tuple(record[field] for field in fields),
+            tuple(record.get(field, "docker" if field == "execution_mode" else None) for field in fields),
         )
 
 

@@ -85,7 +85,7 @@ class DigitalTwinTarget(BaseModel):
     proxy_service_url: str | None = None
     application_url: str
     demo_url: str | None = None
-    network_name: str
+    network_name: str | None = None
     scope: str = "uploaded-docker-twin"
 
 
